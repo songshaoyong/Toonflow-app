@@ -7,6 +7,7 @@
         <el-select v-model="cast" style="width: 120px">
           <el-option label="大明班底" value="daming" />
           <el-option label="修仙班底" value="xiuxian" />
+          <el-option label="虾仁班底" value="xiaren" />
         </el-select>
         <el-input v-model="episodeName" placeholder="集名（可选）" @keydown.stop />
       </div>
@@ -52,7 +53,7 @@ async function callBridge(path: string, body?: Record<string, unknown>) {
 }
 
 const storyText = ref("");
-const cast = ref("daming");
+const cast = ref("xiaren");
 const episodeName = ref("");
 const busy = ref(false);
 const summary = ref("");
@@ -71,10 +72,10 @@ async function judgeRoute() {
   } catch (e: any) { error.value = `桥服务未启动或参数有误：${e?.message ?? e}`; }
   busy.value = false;
 }
-async function makePlan(produce = false) {
+async function makePlan(produce = false, contract?: unknown) {
   busy.value = true; error.value = "";
   try {
-    const json = await callBridge("/stage", { stage: "story", text: currentText(), cast: cast.value, name: episodeName.value, confirm: produce ? 1 : undefined });
+    const json = await callBridge("/stage", { stage: "story", text: currentText(), cast: cast.value, name: episodeName.value, confirm: produce ? 1 : undefined, contract });
     const data = json.result?.data ?? {};
     summary.value = `${produce ? "make 正式出片" : "make --dry-run"} exit=${data.exit} · 剧情已存 ${data.storyPath ?? ""}`;
     lines.value = [data.hint ?? (produce ? "成片与画布节点见输出 JSON（缺口自动降级标注）" : "计划见输出 JSON；produce 正式出片")];
@@ -93,7 +94,7 @@ function toolResult() {
 nodeTools.register({
   name: "setStory",
   description: "把剧情原文写入此剧情节点（不执行路线判断）",
-  parameters: z.strictObject({ text: z.string().min(1), cast: z.enum(["daming", "xiuxian"]).optional(), episodeName: z.string().optional() }),
+  parameters: z.strictObject({ text: z.string().min(1), cast: z.enum(["daming", "xiuxian", "xiaren"]).optional(), episodeName: z.string().optional() }),
   execute(args) {
     storyText.value = args.text;
     if (args.cast) cast.value = args.cast;
@@ -113,25 +114,25 @@ nodeTools.register({
 });
 nodeTools.register({
   name: "produce",
-  description: "正式出片：以节点内剧情跑 shadiao make 全流程（拆分/找素材自动降级/配音/分镜/渲染/QC/画布节点导出），不停靠问人；可传 text/cast/episodeName。耗时数分钟，返回 exit 与成片路径等结果 JSON",
-  parameters: z.strictObject({ text: z.string().optional(), cast: z.enum(["daming", "xiuxian"]).optional(), episodeName: z.string().optional() }),
+  description: "正式出片：以节点内剧情+agent自写台词表/拆分契约跑 shadiao make 全流程（多镜分镜/找素材自动降级/配音/渲染/QC/画布节点导出），不停靠问人。必须传 contract：{title,lines:[{speaker,kind,text,scene,scale,camera,description,cast:[{name,expression,pose}]}],extraShots?}，一镜一句多镜、Seedance时间行语义、AI穿插镜 type=ai 独立段；不传 contract 只会规则兜底单镜旁白，质量不合格。耗时数分钟，返回 exit 与成片路径等结果 JSON",
+  parameters: z.strictObject({ text: z.string().optional(), cast: z.enum(["daming", "xiuxian", "xiaren"]).optional(), episodeName: z.string().optional(), contract: z.union([z.record(z.string(), z.unknown()), z.array(z.unknown())]).optional() }),
   async execute(args) {
     if (args.text) storyText.value = args.text;
     if (args.cast) cast.value = args.cast;
     if (args.episodeName !== undefined) episodeName.value = args.episodeName;
-    await makePlan(true);
+    await makePlan(true, args.contract);
     return toolResult();
   },
 });
 nodeTools.register({
   name: "makePlan",
-  description: "出 make --dry-run 拆分计划（不渲染不花钱），剧情存入集目录；可传 text/cast/episodeName",
-  parameters: z.strictObject({ text: z.string().optional(), cast: z.enum(["daming", "xiuxian"]).optional(), episodeName: z.string().optional() }),
+  description: "出 make --dry-run 拆分计划（不渲染不花钱）；可传 text/cast/episodeName/contract（台词表/拆分契约）",
+  parameters: z.strictObject({ text: z.string().optional(), cast: z.enum(["daming", "xiuxian", "xiaren"]).optional(), episodeName: z.string().optional(), contract: z.union([z.record(z.string(), z.unknown()), z.array(z.unknown())]).optional() }),
   async execute(args) {
     if (args.text) storyText.value = args.text;
     if (args.cast) cast.value = args.cast;
     if (args.episodeName !== undefined) episodeName.value = args.episodeName;
-    await makePlan();
+    await makePlan(false, args.contract);
     return toolResult();
   },
 });

@@ -19,7 +19,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { ElButton, ElOption, ElSelect } from "element-plus";
-import { nodeSkeleton, useNode, useNodeInputs, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
+import { nodeSkeleton, nodeTools, useNode, useNodeInputs, z, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 
 defineOptions({
   inheritAttrs: false,
@@ -67,6 +67,25 @@ async function loadCast() {
   } catch (e: any) { error.value = `桥服务未启动或参数有误：${e?.message ?? e}`; }
   busy.value = false;
 }
+
+function toolResult() {
+  if (error.value) throw new Error(error.value);
+  let result: unknown = outputs.value.result.value;
+  try { result = JSON.parse(outputs.value.result.value); } catch { /* 保留原文 */ }
+  return { summary: summary.value, lines: lines.value, result };
+}
+
+nodeTools.register({
+  name: "loadCast",
+  description: "查班底/角色包（一角色一套同源素材）；cast 传 daming/xiuxian/xiaren 查单个，省略查全部",
+  parameters: z.strictObject({ cast: z.enum(["", "daming", "xiuxian", "xiaren"]).optional() }),
+  async execute(args) {
+    if (args.cast !== undefined) cast.value = args.cast;
+    await loadCast();
+    return toolResult();
+  },
+});
+
 </script>
 <style scoped>
 .panel { padding: 8px; min-width: 300px; }
