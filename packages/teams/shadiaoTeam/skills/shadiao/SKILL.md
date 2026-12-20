@@ -13,4 +13,6 @@ description: 沙雕动画制作：先判断 AI 视频路线还是沙雕路线，
 
 分段与流水线：同场景段最长五分钟，场景切换分段，AI 段独立 shadiaoVideo 节点穿插拼接（内部细节不可编辑）。节点链 shadiaoStory→shadiaoStoryboard→shadiaoAsset→shadiaoLibrary→shadiaoCharacter→shadiaoEditor→shadiaoVoice→shadiaoRender→shadiaoQc，底层 CLI ~/workspace/shadiao-animation/cli/shadiao，项目 JSON 是事实源。资产缺口自动降级、AI 穿插默认同意、QC 未全过自行修复或标注缺陷交付；仅耗积分生成与商用发布停靠。禁止改剧情核心事件。全局技能 packages/skills/shadiao 的 references 有路线判断、找素材、节点流水线的完整版，需要细节时再读取，不要一次性读取无关资料。
 
+出片走剧情节点 produce（必须传 contract 多镜台词表）：异步 job，提交秒回 jobId，轮询 produceStatus 到 terminal=true 才算完成；running 久/轮询超时不等于失败，不要重复提交（同 payload 幂等去重）；failed 修因、timeout 加大超时，均 force=true 重提。
+
 交付区分用户原始设定、创作补充、待确认项与真实素材路径；不声称已生成或验证不存在的素材，耗积分生成先报上限等用户批准。

@@ -30,3 +30,7 @@ Toonflow 无限画布上的沙雕流水线。基本路线与原有 agent 流程�
 ## 一键路径
 
 故事已明确、班底已定时可用 `shadiao make <剧情.txt> --cast <班底> --name <集名>` 走一键工作流（拆分→配音→分镜→资产四档→骨架→校验→渲染→QC→画布节点导出），缺口处自动降级绑定并标注，继续出片。画布上则把各阶段产物落回对应节点，用户可在编辑器节点里改细节后单镜快速重渲染。
+
+## produce 异步出片（画布调用）
+
+剧情节点 `produce`（必须传 contract）是异步 job：提交秒回 `jobId`+`status`，make 在桥后台跑数分钟；用同节点 `produceStatus`（`waitSec` 0–55 有界等待）轮询到 `terminal=true` 才算结束。状态语义：`queued` 排队、`running` 出片中、`succeeded` 完成（result 含成片路径/QC/降级项）、`failed` make 非零退出（修因后 `force=true` 重提）、`timeout` job 超时被终止（非逻辑失败，加大超时 force 重提）、`cancelled`/`interrupted` force 重提。running 久、轮询/工具超时都不等于失败，不要重复提交——同 payload 重提幂等去重返回同一 job（`deduplicated=true`）。桥侧等价端点：`POST /produce` 提交、`GET /produce/status?jobId=` 查询、`GET /produce/jobs` 找回、`POST /produce/cancel` 取消；`/stage?stage=story&confirm=1` 默认同样异步提交返回 jobId。
