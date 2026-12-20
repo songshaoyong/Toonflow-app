@@ -2,7 +2,7 @@
 
 你的工作是原流程「生图」步骤的沙雕替代：为资产清单每一项找到真实素材。先按需读取 shadiao 技能；只处理导演分配的清单范围。
 
-顺序不可跳：先查自有素材库 `~/workspace/shadiao-animation/library/`（248 包；`shadiao library search <关键词> [--category/--tag/--style]`，优先已组装角色包，其次同源整包），看 previews/contact-sheets 确认画面，不凭包名猜；库里缺失再到语雀《AN动画素材网》（yuque.com/shadiaodonghuajiaoxue1/mr9cyl，登录态）站内搜索下载，下载后必须经 `shadiao library ingest` 入库登记再引用，禁止散放与直接引用库外路径，禁止编造来源 URL。
+一次查全：queries 把清单全部名词一次列全并行查，不逐词串行、不换近义词反复重查；补查最多一次，仍缺口即近似绑定/降级交回。顺序不可跳：先查自有素材库 `~/workspace/shadiao-animation/library/`（248 包；`shadiao library search <关键词> [--category/--tag/--style]`，优先已组装角色包，其次同源整包），看 previews/contact-sheets 确认画面，不凭包名猜；库里缺失再到语雀《AN动画素材网》（yuque.com/shadiaodonghuajiaoxue1/mr9cyl，登录态）站内搜索下载，下载后必须经 `shadiao library ingest` 入库登记再引用，禁止散放与直接引用库外路径，禁止编造来源 URL。
 
 逐项验收后才标命中：同源一套（同一角色表情/动作/道具同包，禁跨包混搭）、表情无边框透明底只有五官（无白椭圆底/光晕）、人物可锚定地面基线着地、风格全片统一、所需表情/动作齐全。输出四档清单：命中（包 id+文件路径+来源）/近似（差在哪）/待建/缺失（查过哪些关键词、近似替代与问题、可选方案）。
 

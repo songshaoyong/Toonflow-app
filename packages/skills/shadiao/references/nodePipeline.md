@@ -1,6 +1,6 @@
 # 节点流水线
 
-Toonflow 无限画布上的沙雕流水线。基本路线与原有 agent 流程一致，只把生图换成找素材、并在分镜后加路线判断。画布操作本身遵循 canvas 技能：先 `getCanvas({ include: ["nodeTypes"] })` 确认可用类型，用 `getNodeTools` 读节点函数再调用，不猜测节点类型、端口与函数名，不直接改画布 JSON。
+Toonflow 无限画布上的沙雕流水线。基本路线与原有 agent 流程一致，只把生图换成找素材、并在分镜后加路线判断。默认画布节点 id 固定（story/storyboard/asset/library/character/editor/voice/render/qc/video）、函数名见 SKILL「最短路径」，直接调用，不开工探索 getCanvas/getNodeTools/ls；仅 nodeTools 返回未知节点/函数错误时才查一次纠正。不直接改画布 JSON。
 
 ## 节点链
 
@@ -15,9 +15,13 @@ Toonflow 无限画布上的沙雕流水线。基本路线与原有 agent 流程�
 | `shadiaoVoice` | 逐句配音（班底声线）+ 口型轨，先配音实测时长再排镜 | 台词表 → 逐句音频+时长 | `shadiao voice` |
 | `shadiaoRender` | 单镜出帧自查、全片渲染+混音 | 项目 JSON+音频 → 成片 | `shadiao render`、`shadiao mux` |
 | `shadiaoQc` | 质检：分辨率/帧率/时长/响度（-10 LUFS±1.5）/抽帧拼图 | 成片 → QC 报告 | `shadiao qc` |
-| `shadiaoVideo` | AI 视频段（例外）：独立节点穿插，与结构化段拼接 | 举证通过的段落 → AI 片段 | 宿主视频生成（耗积分需批准） |
+| `shadiaoVideo` | 成片预览与质检：显示当前成片、可跑 QC；AI 视频段（例外）亦独立成此节点穿插拼接 | 成片路径 → 预览/QC 报告 | 桥 `/video`、`/qc`；`setVideo` 回写新片、`getVideo` 读当前成片、`runQc` 质检当前片 |
 
 节点内容与项目 JSON 互为事实源：编辑器精修保存在节点/项目 JSON 里，骨架重新生成不得覆盖精修（`script to-project` 的骨架/精修分离合并规则）。
+
+## 最短路径（默认，produce 前 ≤8 次调用）
+
+并行一轮 setStory+loadCast+findAssets（queries 一次列全）→ 一次写成 contract（10–12 镜，模板见 SKILL）→ validateScript 一次（text 由 contract 机械拼接，不另写分镜）→ produce 同一份 contract。禁止默认调 makePlan/setScriptFile/getVideo/produceStatus（produce 前）/searchLibrary（findAssets 无关键缺口时）；同一分镜只创作一次，校验后不改写 contract。
 
 ## 顺序与停靠点
 
@@ -34,3 +38,5 @@ Toonflow 无限画布上的沙雕流水线。基本路线与原有 agent 流程�
 ## produce 异步出片（画布调用）
 
 剧情节点 `produce`（必须传 contract）是异步 job：提交秒回 `jobId`+`status`，make 在桥后台跑数分钟；用同节点 `produceStatus`（`waitSec` 0–55 有界等待）轮询到 `terminal=true` 才算结束。状态语义：`queued` 排队、`running` 出片中、`succeeded` 完成（result 含成片路径/QC/降级项）、`failed` make 非零退出（修因后 `force=true` 重提）、`timeout` job 超时被终止（非逻辑失败，加大超时 force 重提）、`cancelled`/`interrupted` force 重提。running 久、轮询/工具超时都不等于失败，不要重复提交——同 payload 重提幂等去重返回同一 job（`deduplicated=true`）。桥侧等价端点：`POST /produce` 提交、`GET /produce/status?jobId=` 查询、`GET /produce/jobs` 找回、`POST /produce/cancel` 取消；`/stage?stage=story&confirm=1` 默认同样异步提交返回 jobId。
+
+出片成功（`terminal=true` 且 `succeeded`）后必须把新片回写视频节点：调用 `shadiaoVideo` 节点 `setVideo({videoPath: 终态 finalMp4.path, title: 集名, meta: 一行摘要})`（桥只读校验路径存在且在 shadiao-animation 内，校验不过报错不回写），节点预览与成片路径输出随之指向新片并随画布保存；不回写则仍显示旧片。回写后 `getVideo` 核对当前成片、`runQc` 对新片质检。

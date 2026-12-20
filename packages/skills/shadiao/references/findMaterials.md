@@ -6,7 +6,9 @@
 
 从分镜提取逐项清单：人物（谁、什么身份/服装）、场景、表情（每人需要哪些）、动作、道具、特效、配音/BGM。可用 `shadiao asset plan <分镜脚本>` 自动提取并逐项查库，输出命中/近似/待建/缺失四档；缺失或待建时退出码 20，按下方缺口自动处理降级绑定后继续，不停靠。
 
-## 第二步：查自有素材库（248 包）
+## 第二步：查自有素材库（248 包，一次查全）
+
+默认路径只调一次 `node:findAssets`，queries 把剧情全部角色/场景/关键物名词一次列全（与 setStory/loadCast 同轮并行）；不逐词串行查、不换近义词反复重查。searchLibrary 仅在 findAssets 出现关键缺口时补查一次；仍缺口即近似绑定/降级标注继续，不停靠。
 
 ```bash
 ~/workspace/shadiao-animation/cli/shadiao library search <关键词...> [--category 人物|场景|表情|动作|特效|道具|角色包] [--tag 标签] [--style 扁平|厚涂|Q版|真人五官]

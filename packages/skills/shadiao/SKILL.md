@@ -17,15 +17,41 @@ metadata:
 
 模型默认 DeepSeek（经 CodeBuddy CLI 适配器接入，适配器由宿主提供）；本手册不绑定模型与密钥。
 
+## 最短路径（默认执行，produce 前 ≤8 次工具调用 / ≤6 轮）
+
+第15–16轮实测：前置 14–18.7 分钟里工具执行只占秒级，耗时在探索轮次与同一分镜反复重写（分镜文本→校验→落文件→contract 各写一遍）。默认严格走下面五步，不加步：
+
+1. **读本手册一次**（skillOperator list+read）。**默认不读 references**——本手册已含全部默认决策；仅当某步报错或确需判 AI 段举证/语雀下载细节时，才按需读对应一份 reference（一次一份）。
+2. **一轮并行三调用**（互不依赖，同轮发出）：`nodeTools(story, node:setStory, {text:剧情原文, cast, episodeName})` + `nodeTools(character, node:loadCast, {cast})` + `nodeTools(asset, node:findAssets, {queries:[剧情里的角色/场景/关键物名词，一次列全]})`。画布节点 id 固定为 story/storyboard/asset/library/character/editor/voice/render/qc/video，函数名以本手册为准——**禁止开工探索**：不调 getCanvas/getCanvasEdges/getCanvasNodes/findCanvasNodes/getNodeTools/ls，不查旧状态（getVideo/produceStatus/loadCast 重查）。仅当 nodeTools 返回未知节点/未知函数错误时，才 getCanvasNodes 查一次纠正。findAssets 只查一次；searchLibrary 仅在 findAssets 有关键缺口时补查一次，缺口按决策停靠规则自动降级，不反复换词重查。
+3. **一次写成 contract**（模板见下），这是唯一一次分镜创作：不在思考里先写一版分镜再抄成 contract，不比较多套方案，不复述本手册规则。每轮思考只做本步决策。路线默认全沙雕直接写进 contract；仅当确有素材解决不了的段落才调一次 `node:judgeRoute` 并标 extraShots（见 AI 穿插规则），否则不调。
+4. **校验留痕最多一次**：`nodeTools(storyboard, node:validateScript, {text})`，text 由 contract 机械拼接（头部三行 + 每行 `description` + `speaker：「text」` + 禁止行），不另行创作分镜文本。校验无论过否，下一轮直接 produce 同一份 contract，**不改写、不重新规划**（格式问题 make 会再校验，contract 是事实源）。禁止默认调 setScriptFile / makePlan（预检不改变成片，只多一轮重写 contract）。
+5. **提交 produce**：`nodeTools(story, node:produce, {text:剧情原文, cast, episodeName, contract, idempotencyKey})`，contract 与第 3 步逐字相同。之后按异步规则轮询 produceStatus（waitSec=55），轮询间不查画布/文件/旧节点。
+
+超预算处理：produce 前调用已达 8 次仍未提交时，停止一切探索与校验，立即用现有信息写 contract 并 produce；缺的信息按降级规则处理，不补查。
+
+### contract 直达模板（照填，不设计新结构）
+
+```json
+{"title":"集名","lines":[
+ {"speaker":"旁白","kind":"旁白","text":"≤20字一句","scene":"场景名","scale":"全景","camera":"缓慢推近",
+  "description":"≤40字：景别+运镜+站位着地+动作+表情","cast":[{"name":"角色名","expression":"neutral","pose":"stand"}]}
+]}
+```
+
+- **10–12 镜**（一镜一句；剧情事件少取 10，多取 12，不写 13 镜以上），节拍骨架固定：开场全景交代（1–2 镜）→ 主角反应近景（1–2）→ 冲突/危机出现中景（2–3）→ 爆点特写/快速推近（2–3）→ 收尾全景（1）。景别按此骨架轮换，不逐镜 deliberation 选景别。
+- 每行上限：text ≤20 字、description ≤40 字、cast ≤3 人；`flip` 仅为 true 时写。description 只写画面事实，不写心理/氛围长句。
+- expression/pose 直接用班底枚举，不自创中文词（自创词必降级）：虾仁 expression ∈ neutral/cold/angry/shock/fear/smile/smile_closed/bigsmile/blank/sad/cry/sleep，pose ∈ stand/point-front/point-side/raise-hand/walk/run-1/run-2/run-3/jump/fall；小女孩/饿狼只有 neutral、无 pose（pose 省略）。其他班底以 loadCast 返回枚举为准，拿不到就 neutral/stand，不猜。
+- scene 用 findAssets 命中或班底 defaultScene 的场景名（如废墟），全片同场景不换名。
+
 ## 开工纪律（只给故事时直接开工）
 
 - 用户只发故事或剧情原文时，直接按本手册开工，不先对齐、不问图片或视频模型、不问画风与画幅：默认横屏 16:9、沙雕扁平素材风、已有班底与画布节点优先复用。素材缺口与 AI 段按「决策停靠规则」自行处理，不问人；仅耗积分生成停靠。
-- 固定顺序：路线判断（[路线判断](references/routeJudgment.md)）→ 分镜（Seedance 式格式，见 [分镜格式](references/storyboardFormat.md)，一段一个节点、段内多镜头）→ 找素材（[找素材替代生图](references/findMaterials.md)）→ 角色包 → 配音 → 渲染 → 质检（[节点流水线](references/nodePipeline.md)）。每一步产物落回画布对应节点或工作区文件，不只在对话里口头汇报。
-- 画布上已有 shadiao 节点时复用并更新其内容，不另建一套生图节点；节点函数以 `getNodeTools` 返回为准。
+- 固定顺序即上「最短路径」五步（并行 setStory/loadCast/findAssets → 一次写 contract → validateScript 留痕一次 → produce）；配音/渲染/质检由 produce 的 make 全流程完成，不在 produce 前逐节点手动走。references 只在报错/判 AI/语雀下载时按需读一份。
+- 画布上已有 shadiao 节点时复用并更新其内容，不另建一套生图节点；节点 id 与函数名以「最短路径」为准，不开工探索画布（报错才查一次）。
 - 剧情原文逐字写入剧情节点，不改写、不润色；扩写台词与分镜是后续步骤，不回写覆盖原文。
 - 全程不停靠：路线判断后产出分镜文本与 contract，找素材后直接 produce；validateScript 校验最多试 1 次，校验报错不循环修格式——contract 才是进成片的事实源，分镜文本只是节点留痕，produce 的 make 会再校验。素材缺口自动近似绑定/降级表达并标注 degraded，语雀下载清单登记待补。**出片调用剧情节点 `produce` 函数并必须传 `contract`**（正式 make 全流程：配音/渲染/QC/画布节点），不要只跑 makePlan dry-run 就结束。禁止只抛问题就结束。
-- **produce 是异步 job（防超时误判）**：`produce` 提交后秒回 `jobId`+`status`（queued/running），make 在桥后台跑数分钟，提交返回不等于出片完成。随后轮询剧情节点 `produceStatus`（可传 `waitSec` 0–55 有界等待）直到 `terminal=true`：`succeeded` 读 result 报成片路径、QC 与降级项；`failed`=make 非零退出（看 error.exit/result 修因后 `force=true` 重提）；`timeout`=job 超时被终止（不是逻辑失败，加大超时后 `force=true` 重提）；`cancelled`/`interrupted` 同理 force 重提。**running 长时间不返回、轮询或工具调用超时都不等于失败**——继续查状态，不要重复提交 produce（同 payload 重提会被幂等去重返回同一 job，`deduplicated=true`；改了 contract/剧情就是新 payload，可传新的 `idempotencyKey` 区分）。丢了 jobId 时 `produceStatus` 不传参查本节点最近一次，或桥 `/produce/jobs` 找回。
-- **台词表/拆分契约（质量关键）**：produce 前先自写多镜分镜并转成 contract 传入，否则 make 规则兜底只出单镜旁白、质量不合格。contract 格式：`{title, lines:[{speaker,kind:"对白|旁白|内心",text,scene,scale:"全景|中景|近景|特写",camera:"固定|缓慢推近|快速推近",description:"Seedance时间行式精细描述：景别/运镜/站位着地/动作/表情",cast:[{name,expression,pose,flip}]}], extraShots:[{type:"ai",description,duration,insertAfter}]}`。一镜一句、至少 8 镜、景别有切换（全景交代→中景对话→近景/特写爆点→全景收尾），节点=大分镜、段内多镜头时间行。
+- **produce 是异步 job（防超时误判）**：`produce` 提交后秒回 `jobId`+`status`（queued/running），make 在桥后台跑数分钟，提交返回不等于出片完成。随后轮询剧情节点 `produceStatus`（可传 `waitSec` 0–55 有界等待）直到 `terminal=true`：`succeeded` 读 result 报成片路径、QC 与降级项；`failed`=make 非零退出（看 error.exit/result 修因后 `force=true` 重提）；`timeout`=job 超时被终止（不是逻辑失败，加大超时后 `force=true` 重提）；`cancelled`/`interrupted` 同理 force 重提。**running 长时间不返回、轮询或工具调用超时都不等于失败**——继续查状态，不要重复提交 produce（同 payload 重提会被幂等去重返回同一 job，`deduplicated=true`；改了 contract/剧情就是新 payload，可传新的 `idempotencyKey` 区分）。丢了 jobId 时 `produceStatus` 不传参查本节点最近一次，或桥 `/produce/jobs` 找回。**出片成功后必须回写视频节点**：`succeeded` 后调用视频节点（`shadiaoVideo`）`setVideo({videoPath: 终态 finalMp4.path, title: 集名, meta: 时长/镜头/QC 一行摘要})`，节点预览与成片路径输出才指向新片；不回写节点仍显示旧片（大明 v5.1），汇报时不得把旧预览当新片。回写后可用同节点 `getVideo` 核对、`runQc` 对新片质检。
+- **台词表/拆分契约（质量关键）**：produce 前先自写多镜分镜并转成 contract 传入，否则 make 规则兜底只出单镜旁白、质量不合格。contract 格式：`{title, lines:[{speaker,kind:"对白|旁白|内心",text,scene,scale:"全景|中景|近景|特写",camera:"固定|缓慢推近|快速推近",description:"Seedance时间行式精细描述：景别/运镜/站位着地/动作/表情",cast:[{name,expression,pose,flip}]}], extraShots:[{type:"ai",description,duration,insertAfter}]}`。一镜一句、10–12 镜、按「contract 直达模板」节拍骨架切换景别，description ≤40 字/行。
 - **班底选择**：虾仁剧情 cast=`xiaren`（虾仁/小女孩/饿狼/旁白，废墟场景）；大明 cast=`daming`；修仙 cast=`xiuxian`。cast 内角色名与 contract speaker/cast.name 逐字一致。
 - **AI 穿插按规则**：追逐/打斗等素材解决不了的镜头在 contract 里标 extraShots type=ai 独立段（前后结构化段拼接）；生成不可用/耗积分未批时 make 自动降级沙雕表达标注，不停靠、不删段。能用素材解决的不标 AI。
 
@@ -55,7 +81,7 @@ metadata:
 
 ## 节点流水线
 
-画布节点（类型名以 `getCanvas({ include: ["nodeTypes"] })` 实际返回为准，不猜测端口与函数；操作画布先读 canvas 技能）：
+画布节点（默认画布节点 id 固定 story/storyboard/asset/library/character/editor/voice/render/qc/video，直接按「最短路径」调用，不先探索；仅报错时才查画布纠正）：
 
 `shadiaoStory`（故事）→ `shadiaoStoryboard`（分镜/分段）→ `shadiaoAsset`（资产清单）→ `shadiaoLibrary`（找素材/入库）→ `shadiaoCharacter`（角色包组装）→ `shadiaoEditor`（场景细节编辑）→ `shadiaoVoice`（配音）→ `shadiaoRender`（渲染）→ `shadiaoQc`（质检）；AI 段走 `shadiaoVideo` 独立节点穿插拼接。
 
