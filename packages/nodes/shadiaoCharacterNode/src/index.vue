@@ -7,6 +7,7 @@
           <el-option label="全部班底" value="" />
           <el-option label="大明班底" value="daming" />
           <el-option label="修仙班底" value="xiuxian" />
+          <el-option label="虾仁班底" value="xiaren" />
         </el-select>
         <el-button type="primary" :loading="busy" @click="loadCast">查班底</el-button>
       </div>
@@ -61,8 +62,10 @@ async function loadCast() {
     const inner = data.result?.data ?? {};
     summary.value = `${data.executed} exit=${data.exit}`;
     const casts = inner.casts ?? [inner];
+    // cast show 的 characters 是以角色名为键的对象、场景在 defaultScene；cast list 摘要才是数组，两形都认
+    const nameList = (value: any) => Array.isArray(value) ? value : Object.keys(value ?? {});
     lines.value = casts.filter((item: any) => item?.id).map((item: any) =>
-      `${item.name ?? item.id}：角色 ${(item.characters ?? []).join("/")} · 场景 ${(item.scenes ?? []).join("/")}`);
+      `${item.name ?? item.id}：角色 ${nameList(item.characters ?? item.ensemble).join("/")} · 场景 ${nameList(item.scenes ?? (item.defaultScene ? [item.defaultScene] : [])).join("/")}`);
     outputs.value.result.value = JSON.stringify(data);
   } catch (e: any) { error.value = `桥服务未启动或参数有误：${e?.message ?? e}`; }
   busy.value = false;
