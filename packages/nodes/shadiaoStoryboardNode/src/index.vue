@@ -16,7 +16,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { ElButton, ElInput } from "element-plus";
-import { nodeSkeleton, useNode, useNodeInputs, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
+import { nodeSkeleton, nodeTools, useNode, useNodeInputs, z, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 
 defineOptions({
   inheritAttrs: false,
@@ -49,11 +49,12 @@ const busy = ref(false);
 const summary = ref("");
 const lines = ref<string[]>([]);
 const error = ref("");
+const scriptText = ref("");
 async function runStage(withFile: boolean) {
   busy.value = true; error.value = "";
   try {
     const file = withFile ? (scriptFile.value.trim() || incomingValue("scriptFile").trim()) : "";
-    const json = await callBridge("/stage", { stage: "storyboard", file });
+    const json = await callBridge("/stage", { stage: "storyboard", file, text: scriptText.value || undefined });
     const data = json.result?.data ?? {};
     summary.value = data.executed ? `${data.executed} exit=${data.exit}` : data.desc;
     lines.value = [data.hint ?? "", `产物：${(data.artifacts ?? []).join(" / ")}`].filter(Boolean);
@@ -63,6 +64,38 @@ async function runStage(withFile: boolean) {
 }
 const validateScript = () => runStage(true);
 const stageGuide = () => runStage(false);
+
+function toolResult() {
+  if (error.value) throw new Error(error.value);
+  let result: unknown = outputs.value.result.value;
+  try { result = JSON.parse(outputs.value.result.value); } catch { /* 保留原文 */ }
+  return { summary: summary.value, lines: lines.value, result };
+}
+
+nodeTools.register({
+  name: "setScriptFile",
+  description: "设置分镜脚本路径（shadiao-animation 内 .txt，Seedance 式分镜）",
+  parameters: z.strictObject({ file: z.string().min(1) }),
+  execute(args) { scriptFile.value = args.file; return { file: scriptFile.value }; },
+});
+nodeTools.register({
+  name: "validateScript",
+  description: "校验分镜脚本（shadiao script validate）；传 text=<分镜全文> 桥代落盘校验（无需写 shadiao 目录），或传 file 路径",
+  parameters: z.strictObject({ file: z.string().optional(), text: z.string().optional() }),
+  async execute(args) {
+    if (args.file) scriptFile.value = args.file;
+    if (args.text) scriptText.value = args.text;
+    await validateScript();
+    return toolResult();
+  },
+});
+nodeTools.register({
+  name: "stageGuide",
+  description: "返回分镜阶段说明与产物清单（不校验文件）",
+  parameters: z.strictObject({}),
+  async execute() { await stageGuide(); return toolResult(); },
+});
+
 </script>
 <style scoped>
 .panel { padding: 8px; min-width: 300px; }

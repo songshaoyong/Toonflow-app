@@ -23,7 +23,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { ElButton, ElInput, ElOption, ElSelect } from "element-plus";
-import { nodeSkeleton, useNode, useNodeInputs, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
+import { nodeSkeleton, nodeTools, useNode, useNodeInputs, z, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 
 defineOptions({
   inheritAttrs: false,
@@ -71,17 +71,71 @@ async function judgeRoute() {
   } catch (e: any) { error.value = `桥服务未启动或参数有误：${e?.message ?? e}`; }
   busy.value = false;
 }
-async function makePlan() {
+async function makePlan(produce = false) {
   busy.value = true; error.value = "";
   try {
-    const json = await callBridge("/stage", { stage: "story", text: currentText(), cast: cast.value, name: episodeName.value });
+    const json = await callBridge("/stage", { stage: "story", text: currentText(), cast: cast.value, name: episodeName.value, confirm: produce ? 1 : undefined });
     const data = json.result?.data ?? {};
-    summary.value = `make --dry-run exit=${data.exit} · 剧情已存 ${data.storyPath ?? ""}`;
-    lines.value = [data.hint ?? "计划见输出 JSON；确认后正式 make 生成骨架与画布节点"];
+    summary.value = `${produce ? "make 正式出片" : "make --dry-run"} exit=${data.exit} · 剧情已存 ${data.storyPath ?? ""}`;
+    lines.value = [data.hint ?? (produce ? "成片与画布节点见输出 JSON（缺口自动降级标注）" : "计划见输出 JSON；produce 正式出片")];
     outputs.value.result.value = JSON.stringify(data);
   } catch (e: any) { error.value = `桥服务未启动或参数有误：${e?.message ?? e}`; }
   busy.value = false;
 }
+
+function toolResult() {
+  if (error.value) throw new Error(error.value);
+  let result: unknown = outputs.value.result.value;
+  try { result = JSON.parse(outputs.value.result.value); } catch { /* 保留原文 */ }
+  return { summary: summary.value, lines: lines.value, result };
+}
+
+nodeTools.register({
+  name: "setStory",
+  description: "把剧情原文写入此剧情节点（不执行路线判断）",
+  parameters: z.strictObject({ text: z.string().min(1), cast: z.enum(["daming", "xiuxian"]).optional(), episodeName: z.string().optional() }),
+  execute(args) {
+    storyText.value = args.text;
+    if (args.cast) cast.value = args.cast;
+    if (args.episodeName !== undefined) episodeName.value = args.episodeName;
+    return { text: storyText.value, cast: cast.value, episodeName: episodeName.value };
+  },
+});
+nodeTools.register({
+  name: "judgeRoute",
+  description: "对剧情做沙雕 vs AI 视频路线判断（经桥 /route，模型版 DeepSeek），返回 route/reasons/逐段判断；可传 text 覆盖节点内剧情",
+  parameters: z.strictObject({ text: z.string().optional() }),
+  async execute(args) {
+    if (args.text) storyText.value = args.text;
+    await judgeRoute();
+    return toolResult();
+  },
+});
+nodeTools.register({
+  name: "produce",
+  description: "正式出片：以节点内剧情跑 shadiao make 全流程（拆分/找素材自动降级/配音/分镜/渲染/QC/画布节点导出），不停靠问人；可传 text/cast/episodeName。耗时数分钟，返回 exit 与成片路径等结果 JSON",
+  parameters: z.strictObject({ text: z.string().optional(), cast: z.enum(["daming", "xiuxian"]).optional(), episodeName: z.string().optional() }),
+  async execute(args) {
+    if (args.text) storyText.value = args.text;
+    if (args.cast) cast.value = args.cast;
+    if (args.episodeName !== undefined) episodeName.value = args.episodeName;
+    await makePlan(true);
+    return toolResult();
+  },
+});
+nodeTools.register({
+  name: "makePlan",
+  description: "出 make --dry-run 拆分计划（不渲染不花钱），剧情存入集目录；可传 text/cast/episodeName",
+  parameters: z.strictObject({ text: z.string().optional(), cast: z.enum(["daming", "xiuxian"]).optional(), episodeName: z.string().optional() }),
+  async execute(args) {
+    if (args.text) storyText.value = args.text;
+    if (args.cast) cast.value = args.cast;
+    if (args.episodeName !== undefined) episodeName.value = args.episodeName;
+    await makePlan();
+    return toolResult();
+  },
+});
+
 </script>
 <style scoped>
 .panel { padding: 8px; min-width: 300px; }

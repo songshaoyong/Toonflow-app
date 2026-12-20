@@ -7,7 +7,7 @@ Toonflow 无限画布上的沙雕流水线。基本路线与原有 agent 流程�
 | 节点 | 职责 | 输入 → 输出 | 对应 CLI |
 | --- | --- | --- | --- |
 | `shadiaoStory` | 故事原文与约束（题材、时长、画幅、班底） | 用户故事 → 结构化故事 | `shadiao briefing`（开工前看库与规则） |
-| `shadiaoStoryboard` | 分段与分镜；每段标注路线判断（沙雕/AI+理由） | 故事 → 分段表（同场景≤5分钟，场景切换分段） | `shadiao script parse/validate` |
+| `shadiaoStoryboard` | 分段与分镜（Seedance 式格式，见 storyboardFormat.md）；每段标注路线判断（沙雕/AI+理由） | 故事 → 分段表（同场景≤5分钟，场景切换分段） | `shadiao script parse/validate` |
 | `shadiaoAsset` | 资产清单逐项四档：命中/近似/待建/缺失 | 分镜 → 资产锁定清单 | `shadiao asset plan` |
 | `shadiaoLibrary` | 查素材库、语雀补下载、入库登记 | 缺口项 → 真实素材路径 | `shadiao library search/list/ingest` |
 | `shadiaoCharacter` | 角色包组装：人物+同源表情/动作/道具+声线固定成套 | 素材 → 可复用角色包 | `shadiao cast list/show` |
@@ -21,12 +21,12 @@ Toonflow 无限画布上的沙雕流水线。基本路线与原有 agent 流程�
 
 ## 顺序与停靠点
 
-1. 故事 → 分镜分段 → **路线判断**（见 routeJudgment.md）：默认全沙雕；判 AI 的段落举证后停靠等用户确认。
-2. 资产清单 → 找素材（见 findMaterials.md）：有缺失/待建（`asset plan` 退出码 20）停靠补素材，不带缺口进编辑。
+1. 故事 → 分镜分段 → **路线判断**（见 routeJudgment.md）：默认全沙雕；判 AI 的段落举证写入分镜后默认同意直接建 AI 节点，不等确认；生成不可用/耗积分未批时降级沙雕程式化表达并标注。
+2. 资产清单 → 找素材（见 findMaterials.md）：有缺失/待建（`asset plan` 退出码 20）自动近似绑定/降级表达并标注 degraded，语雀清单登记待补，继续进编辑，不停靠问人、不改剧情。
 3. 角色包组装 → 配音先行（实测时长排镜）→ 场景编辑 → `project validate` 通过才渲染。
-4. 单镜出帧自查（着地/同源/透明底/构图）→ 全片渲染（`render --full` 无 `--yes` 只出计划、退出码 10，需确认）→ QC 全过才交付；QC 未全过退出码 20，修完再交。
-5. 新角色/新路线先单段小样确认，再全量；每阶段产物过期（上游变更）时下游标 stale，重新验证，不拿旧产物冒充新结果（`shadiao pipeline status`）。
+4. 单镜出帧自查（着地/同源/透明底/构图）→ 全片渲染（`render --full --yes` 直接出片）→ QC；QC 未全过退出码 20，自行修复重跑，修不好如实标注缺陷交付，不停靠。
+5. 新角色/新路线先单段小样自查，再全量；每阶段产物过期（上游变更）时下游标 stale，重新验证，不拿旧产物冒充新结果（`shadiao pipeline status`）。
 
 ## 一键路径
 
-故事已明确、班底已定时可用 `shadiao make <剧情.txt> --cast <班底> --name <集名>` 走一键工作流（拆分→配音→分镜→资产四档→骨架→校验→渲染→QC→画布节点导出），缺口处自动停靠。画布上则把各阶段产物落回对应节点，用户可在编辑器节点里改细节后单镜快速重渲染。
+故事已明确、班底已定时可用 `shadiao make <剧情.txt> --cast <班底> --name <集名>` 走一键工作流（拆分→配音→分镜→资产四档→骨架→校验→渲染→QC→画布节点导出），缺口处自动降级绑定并标注，继续出片。画布上则把各阶段产物落回对应节点，用户可在编辑器节点里改细节后单镜快速重渲染。
