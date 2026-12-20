@@ -1,5 +1,6 @@
 import type { ThinkingLevel } from "@/lib/modelReasoning";
 import claudeCode from "@/utils/ai/cli/claudeCode";
+import codeBuddy from "@/utils/ai/cli/codeBuddy";
 import dsh from "@/utils/ai/cli/dsh";
 
 // 各 CLI 在 tool_call 中的标题写法不同，也可能带非标准字段，适配器按需读取。
@@ -57,6 +58,6 @@ export type CliAdapter = {
   exitReason(stderr: string): string | undefined;
 };
 
-export const cliAdapters = { dsh, claudeCode } satisfies Record<string, CliAdapter>;
+export const cliAdapters = { codeBuddy, dsh, claudeCode } satisfies Record<string, CliAdapter>;
 export type CliAdapterId = keyof typeof cliAdapters;
 export const cliAdapterIds = Object.keys(cliAdapters) as [CliAdapterId, ...CliAdapterId[]];

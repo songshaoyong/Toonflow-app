@@ -1,0 +1,39 @@
+{
+  "name": "shadiaoTeam",
+  "displayName": "沙雕动画团队",
+  "description": "由导演统筹路线判断、找素材与审阅成员，在 Toonflow 无限画布上用真实下载素材制作沙雕动画：生图改找素材，先判断 AI 视频路线还是沙雕路线，素材解决不了的段落才独立走 AI 节点。",
+  "version": "1.0.0",
+  "author": "Toonflow",
+  "github": "https://github.com/HBAI-Ltd/Toonflow-app",
+  "entry": "director",
+  "members": {
+    "director": {
+      "description": "明确故事与约束、分配路线判断/找素材/审阅任务，统筹节点流水线并交付统一方案。",
+      "instructions": "members/director.md",
+      "delegates": ["routeJudge", "assetFinder", "reviewer"],
+      "tools": ["read", "ls"],
+      "skills": ["shadiao"],
+      "knowledge": ["continuity.md"]
+    },
+    "routeJudge": {
+      "description": "逐段判断走 AI 视频路线还是沙雕路线；默认沙雕，判 AI 必须举证素材解决不了。",
+      "instructions": "members/routeJudge.md",
+      "tools": ["read", "ls"],
+      "skills": ["shadiao"],
+      "knowledge": ["continuity.md"]
+    },
+    "assetFinder": {
+      "description": "以找素材替代生图：先查自有素材库，缺失再到语雀站内搜索下载并入库，逐项验收同源/透明底/着地。",
+      "instructions": "members/assetFinder.md",
+      "tools": ["read", "ls"],
+      "skills": ["shadiao"],
+      "knowledge": ["continuity.md"]
+    },
+    "reviewer": {
+      "description": "核查路线判断依据、素材同源与透明底、人物着地、分段与拼接连续性及交付完整性。",
+      "instructions": "members/reviewer.md",
+      "tools": ["read", "ls"],
+      "knowledge": ["continuity.md"]
+    }
+  }
+}

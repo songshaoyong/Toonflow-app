@@ -1,0 +1,32 @@
+# 节点流水线
+
+Toonflow 无限画布上的沙雕流水线。基本路线与原有 agent 流程一致，只把生图换成找素材、并在分镜后加路线判断。画布操作本身遵循 canvas 技能：先 `getCanvas({ include: ["nodeTypes"] })` 确认可用类型，用 `getNodeTools` 读节点函数再调用，不猜测节点类型、端口与函数名，不直接改画布 JSON。
+
+## 节点链
+
+| 节点 | 职责 | 输入 → 输出 | 对应 CLI |
+| --- | --- | --- | --- |
+| `shadiaoStory` | 故事原文与约束（题材、时长、画幅、班底） | 用户故事 → 结构化故事 | `shadiao briefing`（开工前看库与规则） |
+| `shadiaoStoryboard` | 分段与分镜；每段标注路线判断（沙雕/AI+理由） | 故事 → 分段表（同场景≤5分钟，场景切换分段） | `shadiao script parse/validate` |
+| `shadiaoAsset` | 资产清单逐项四档：命中/近似/待建/缺失 | 分镜 → 资产锁定清单 | `shadiao asset plan` |
+| `shadiaoLibrary` | 查素材库、语雀补下载、入库登记 | 缺口项 → 真实素材路径 | `shadiao library search/list/ingest` |
+| `shadiaoCharacter` | 角色包组装：人物+同源表情/动作/道具+声线固定成套 | 素材 → 可复用角色包 | `shadiao cast list/show` |
+| `shadiaoEditor` | 结构化场景细节编辑：元素/部件/表情/道具/背景/特效/字幕/音频时序与关键帧 | 分镜+角色包 → 项目 JSON（事实源） | `shadiao project validate`、`script to-project` |
+| `shadiaoVoice` | 逐句配音（班底声线）+ 口型轨，先配音实测时长再排镜 | 台词表 → 逐句音频+时长 | `shadiao voice` |
+| `shadiaoRender` | 单镜出帧自查、全片渲染+混音 | 项目 JSON+音频 → 成片 | `shadiao render`、`shadiao mux` |
+| `shadiaoQc` | 质检：分辨率/帧率/时长/响度（-10 LUFS±1.5）/抽帧拼图 | 成片 → QC 报告 | `shadiao qc` |
+| `shadiaoVideo` | AI 视频段（例外）：独立节点穿插，与结构化段拼接 | 举证通过的段落 → AI 片段 | 宿主视频生成（耗积分需批准） |
+
+节点内容与项目 JSON 互为事实源：编辑器精修保存在节点/项目 JSON 里，骨架重新生成不得覆盖精修（`script to-project` 的骨架/精修分离合并规则）。
+
+## 顺序与停靠点
+
+1. 故事 → 分镜分段 → **路线判断**（见 routeJudgment.md）：默认全沙雕；判 AI 的段落举证后停靠等用户确认。
+2. 资产清单 → 找素材（见 findMaterials.md）：有缺失/待建（`asset plan` 退出码 20）停靠补素材，不带缺口进编辑。
+3. 角色包组装 → 配音先行（实测时长排镜）→ 场景编辑 → `project validate` 通过才渲染。
+4. 单镜出帧自查（着地/同源/透明底/构图）→ 全片渲染（`render --full` 无 `--yes` 只出计划、退出码 10，需确认）→ QC 全过才交付；QC 未全过退出码 20，修完再交。
+5. 新角色/新路线先单段小样确认，再全量；每阶段产物过期（上游变更）时下游标 stale，重新验证，不拿旧产物冒充新结果（`shadiao pipeline status`）。
+
+## 一键路径
+
+故事已明确、班底已定时可用 `shadiao make <剧情.txt> --cast <班底> --name <集名>` 走一键工作流（拆分→配音→分镜→资产四档→骨架→校验→渲染→QC→画布节点导出），缺口处自动停靠。画布上则把各阶段产物落回对应节点，用户可在编辑器节点里改细节后单镜快速重渲染。
