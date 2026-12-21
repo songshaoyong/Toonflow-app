@@ -42,7 +42,8 @@ metadata:
 
 - **10–12 镜**（一镜一句；剧情事件少取 10，多取 12，不写 13 镜以上），节拍骨架固定：开场全景交代（1–2 镜）→ 主角反应近景（1–2）→ 冲突/危机出现中景（2–3）→ 爆点特写/快速推近（2–3）→ 收尾全景（1）。景别按此骨架轮换，不逐镜 deliberation 选景别。
 - 每行上限：text ≤20 字、description ≤40 字、cast ≤3 人；`flip` 仅为 true 时写。description 只写画面事实，不写心理/氛围长句。
-- expression/pose 直接用班底枚举，不自创中文词（自创词必降级）：虾仁 expression ∈ neutral/cold/angry/shock/fear/smile/smile_closed/bigsmile/blank/sad/cry/sleep，pose ∈ stand/point-front/point-side/raise-hand/walk/run-1/run-2/run-3/jump/fall；小女孩/饿狼只有 neutral、无 pose（pose 省略）。其他班底以 loadCast 返回枚举为准，拿不到就 neutral/stand，不猜。
+- expression/pose 直接用班底枚举，不自创中文词（自创词必降级），**以 loadCast 返回枚举为准且只认这一份，不与本手册任何旧说法对照纠结**：虾仁 expression ∈ neutral/cold/angry/shock/fear/smile/smile_closed/bigsmile/blank/sad/cry/sleep/talk，pose ∈ stand/point-front/point-side/raise-hand/walk/run-1/run-2/run-3/jump/fall/sweep-1..6/guard/charge；小女孩已是角色包 expression ∈ neutral/smile/bigsmile/cry/sad/shock/fear/blank/angry/talk，pose ∈ stand/point/thumb/wave/reach/thanks/scared/sit/fall/back/walk-1..4；饿狼已是角色包 expression ∈ neutral/talk，pose ∈ stand/front/growl/howl/walk-1..8/run-1..6/pounce-1..3/down/hurt。拿不到枚举就 neutral/stand，不猜。
+- **contract 一次写成、禁止逐字计数推敲**：text/description 字数上限靠写短句自然满足，不逐行数字数、不反复改写同一行；写完立即 produce，校验报错只改报错行一次。思考超过 2 分钟还没调用 produce 就是跑偏，立即用当前 contract 调用。
 - scene 用 findAssets 命中或班底 defaultScene 的场景名（如废墟），全片同场景不换名。
 
 ## 开工纪律（只给故事时直接开工）
@@ -61,12 +62,13 @@ metadata:
 
 编辑器为方便 agent 使用而设计：你不操作 GUI、不手写整份 project.json，而是用语义 ops 批量编辑与 GUI 同一份工程（人工可打开同一文件联调，你的修改与人工修改靠 rev 版本号防覆盖）。
 
-- **inspectProject**：返回镜头/图层/演员摘要、角色能力枚举（合法 pose/expression）、当前 rev。表情姿势只能用枚举值；静态角色（renderKind=libraryImage，如小女孩/饿狼）不能换表情姿势，只能 transform/keyframes，硬换会被拒并返回合法值。
+- **inspectProject**：返回镜头/图层/演员摘要、角色能力枚举（合法 pose/expression）、当前 rev。表情姿势只能用枚举值；静态角色（renderKind=libraryImage）不能换表情姿势；虾仁/小女孩/饿狼均已是角色包可换，只能 transform/keyframes，硬换会被拒并返回合法值。
 - **editProject ops**（一次全片批量，时间用镜头内相对秒）：
   - `performance{shot,actor,beats:[{at,pose,expression}]}` 表演节拍，如醒来 shock→站起 angry；系统自动合成同源姿势表情图层。
   - `transform{shot,actor,cx,groundY,height,dx,dy,flip,z,visible}` 站位大小朝向；脚底 groundY 保持基线 700 附近，着地不悬空。
   - `keyframes{shot,actor,prop:"cx|groundY|height|rot|alpha",points:[{at,value,ease}]}` 运动整段替换。
-  - `scene{shot,camera:{scale0,scale1,panx0,panx1}}` 相机只作用背景；人物特写用 transform 放大移位。
+  - `scene{shot,camera:{scale0,scale1,panx0,panx1},grade:{color,contrast},bgGrade:{desat,gain,blurMid,blurSoft}}` 相机只作用背景；grade 调色、bgGrade 背景虚化（AN 式细活，数值有合法区间）。
+  - `tag{shot,style:"vertical|horizontal",name,sub,cx,cy,scale}` 名牌竖牌/横牌；diagnostics 报 TAG_TITLE_OVERLAP/POSE_STATIC_LONG 时用 tag 移位、performance 加拍点修复。
   - `subtitle{shot,text}` 只改字幕文本（配音不变）；`element{action:addLayer|removeLayer,...}` 增删真素材图层；`shot{action:duplicate|remove|retime,duration}` 镜头增删改时长（自动联动时间轴）。
 - **事务语义**：baseRev 传 inspect 的 rev；任一 op 非法整批零写入，错误带 allowed 合法值，修正后整批重提，不要逐个试。成功返回新 rev、applied、diagnostics（出框/悬浮/重叠/遮挡/重脸等带数值的程序诊断）、layout（触及镜头每层包围盒 bbox/cx/groundY/height）、preview 同源预览帧路径，预览拼图以图片附件随工具结果返回。
 - **预览纪律**：editProject 返回的图片附件是触及镜头的同源预览拼图，必须目检（着地/表情/构图/字幕/遮挡）并结合 diagnostics 数值与 layout 包围盒判断，发现问题再 editProject 纠正；汇报时说明目检结论。若某次结果没有图片附件（如 previewImageNote 说明未附图），禁止声称目检，以 diagnostics/layout 为准并如实说明。同一镜头自纠最多两轮，未解决列入交付缺陷，不无限循环。
