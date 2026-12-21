@@ -3,6 +3,7 @@
     <div class="nodrag nopan panel">
       <div class="meta">结构化场景细节编辑在场景编辑器进行，project.json 为事实源；AI 视频段只在片段级保留/替换</div>
       <el-input v-model="projectFile" placeholder="project.json 路径（shadiao-animation 内）" @keydown.stop />
+      <el-input v-model="editorNode" placeholder="编辑器节点 id（?node=，可选）" @keydown.stop />
       <div class="row">
         <el-button type="primary" :loading="busy" @click="openEditor">打开场景编辑器</el-button>
         <el-button :loading="busy" @click="validateProject">校验细节项目</el-button>
@@ -16,7 +17,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { ElButton, ElInput } from "element-plus";
-import { nodeSkeleton, useNode, useNodeInputs, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
+import { nodeSkeleton, nodeTools, useNode, useNodeInputs, z, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 
 defineOptions({
   inheritAttrs: false,
@@ -45,21 +46,22 @@ async function callBridge(path: string, body?: Record<string, unknown>) {
 }
 
 const projectFile = ref("");
+const editorNode = ref("");
 const busy = ref(false);
 const summary = ref("");
 const lines = ref<string[]>([]);
 const error = ref("");
 function currentFile() { return projectFile.value.trim() || incomingValue("projectFile").trim(); }
-async function openEditor() {
+async function openEditor(shouldOpen = true) {
   busy.value = true; error.value = "";
   try {
-    const json = await callBridge("/stage", { stage: "editor", file: currentFile() });
+    const json = await callBridge("/stage", { stage: "editor", file: currentFile(), node: editorNode.value.trim() });
     const data = json.result?.data ?? {};
     const url = (window as any).__shadiaoEditorUrl || data.editorUrl;
     summary.value = data.desc;
-    lines.value = [data.hint ?? ""].filter(Boolean);
+    lines.value = [url ? `跳转链接：${url}` : "", data.hint ?? ""].filter(Boolean);
     outputs.value.result.value = JSON.stringify(data);
-    if (url) window.open(url, "_blank");
+    if (url && shouldOpen) window.open(url, "_blank");
     else error.value = "编辑器地址未配置（桥环境变量 SHADIAO_EDITOR_URL 或 window.__shadiaoEditorUrl）";
   } catch (e: any) { error.value = `桥服务未启动或参数有误：${e?.message ?? e}`; }
   busy.value = false;
@@ -75,6 +77,84 @@ async function validateProject() {
   } catch (e: any) { error.value = `桥服务未启动或参数有误：${e?.message ?? e}`; }
   busy.value = false;
 }
+
+function toolResult() {
+  if (error.value) throw new Error(error.value);
+  let result: unknown = outputs.value.result.value;
+  try { result = JSON.parse(outputs.value.result.value); } catch { /* 保留原文 */ }
+  return { summary: summary.value, lines: lines.value, result };
+}
+
+nodeTools.register({
+  name: "editorLink",
+  description: "生成场景编辑器跳转链接（不自动打开窗口），可传 project.json 路径 file 与编辑器节点 id node",
+  parameters: z.strictObject({ file: z.string().optional(), node: z.string().optional() }),
+  async execute(args) {
+    if (args.file !== undefined) projectFile.value = args.file;
+    if (args.node !== undefined) editorNode.value = args.node;
+    await openEditor(false);
+    return toolResult();
+  },
+});
+nodeTools.register({
+  name: "validateProject",
+  description: "校验结构化场景细节项目 project.json（shadiao project validate）；可传 file",
+  parameters: z.strictObject({ file: z.string().optional() }),
+  async execute(args) {
+    if (args.file !== undefined) projectFile.value = args.file;
+    await validateProject();
+    return toolResult();
+  },
+});
+
+
+async function editCall(path: string, body: Record<string, unknown>) {
+  busy.value = true; error.value = "";
+  try {
+    const json = await callBridge(path, body);
+    const data = json.result?.data ?? json.result ?? {};
+    summary.value = data.ok === false || json.exit
+      ? `编辑接口返回 exit=${json.exit}（看 result.errors 按 allowed 修正整批重提）`
+      : `编辑接口成功 rev=${data.rev ?? ""} ${(data.applied ?? []).join("；")}`;
+    lines.value = [data.hint ?? "",
+      ...(data.preview ?? []).map((f: any) => `预览帧 ${f.shot} ${f.path}`),
+      ...(data.diagnostics ?? []).map((d: any) => `诊断 ${d.shot} ${d.code}`)].filter(Boolean);
+    outputs.value.result.value = JSON.stringify(data);
+  } catch (e: any) { error.value = `编辑接口失败：${e?.message ?? e}`; }
+  busy.value = false;
+}
+
+nodeTools.register({
+  name: "inspectProject",
+  description: "查看 detail 工程紧凑摘要：镜头/图层/演员/字幕/相机 + 角色能力枚举（合法 pose/expression，静态角色不能换表情）+ 当前 rev。editProject 前先 inspect 拿 rev 与枚举，不要猜字段、不要读整份 project.json。file 为 shadiao-animation 内 project.json 路径（produce prepare 终态 result.data.files.project）",
+  parameters: z.strictObject({ file: z.string().optional() }),
+  async execute(args) {
+    if (args.file !== undefined) projectFile.value = args.file;
+    await editCall("/edit/inspect", { file: currentFile() });
+    return toolResult();
+  },
+});
+nodeTools.register({
+  name: "editProject",
+  description: "用语义 ops 批量编辑 detail 工程（与 GUI 编辑器同一 project.json，人工可打开联调；不要操作 GUI、不要手写整份 JSON）。一次提交全片修改：ops 数组元素 {op,shot,...}，op ∈ performance{actor,beats:[{at相对秒,pose,expression}]} / transform{actor|cx,groundY,height,dx,dy,flip,z,visible} / keyframes{actor,prop,points:[{at,value,ease}]} / element{action:addLayer|removeLayer,layer|layerId} / scene{background:{src},camera:{scale0,scale1,panx0,panx1}} / subtitle{text} / shot{action:duplicate|remove|retime,duration} / setFields{layer,fields}。baseRev 传 inspect 的 rev（版本冲突会拒绝覆盖，重新 inspect 再提）。整批原子：任一 op 非法零写入且错误带 allowed 合法值，修正后整批重提。成功返回新 rev、applied、diagnostics 诊断、preview 同源预览帧路径（能看图就目检着地/表情/构图，看不到图禁止声称目检，以 diagnostics 为准；同一镜头自纠最多两轮）",
+  parameters: z.strictObject({ file: z.string().optional(), baseRev: z.number().optional(), ops: z.array(z.record(z.string(), z.unknown())).min(1) }),
+  async execute(args) {
+    if (args.file !== undefined) projectFile.value = args.file;
+    await editCall("/edit/apply", { file: currentFile(), ops: args.ops, baseRev: args.baseRev });
+    return toolResult();
+  },
+});
+nodeTools.register({
+  name: "renderProject",
+  description: "从已编辑工程正式渲染出片（finalize，异步 job 立即返回 jobId）：detail render 读当前 project.json 直出 out/final.mp4，不重跑 make 骨架、编辑不被冲掉。随后轮询 story 节点 produceStatus（传 jobId）直到 terminal，成功后 qc 节点 runQc + video 节点 setVideo 回写。file 为 project.json 路径",
+  parameters: z.strictObject({ file: z.string().optional(), idempotencyKey: z.string().optional(), force: z.boolean().optional() }),
+  async execute(args) {
+    if (args.file !== undefined) projectFile.value = args.file;
+    await editCall("/renderProject", { file: currentFile(), idempotencyKey: args.idempotencyKey, force: args.force ? 1 : undefined });
+    return toolResult();
+  },
+});
+
 </script>
 <style scoped>
 .panel { padding: 8px; min-width: 300px; }

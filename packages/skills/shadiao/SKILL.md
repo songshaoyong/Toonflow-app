@@ -25,9 +25,11 @@ metadata:
 2. **一轮并行三调用**（互不依赖，同轮发出）：`nodeTools(story, node:setStory, {text:剧情原文, cast, episodeName})` + `nodeTools(character, node:loadCast, {cast})` + `nodeTools(asset, node:findAssets, {queries:[剧情里的角色/场景/关键物名词，一次列全]})`。画布节点 id 固定为 story/storyboard/asset/library/character/editor/voice/render/qc/video，函数名以本手册为准——**禁止开工探索**：不调 getCanvas/getCanvasEdges/getCanvasNodes/findCanvasNodes/getNodeTools/ls，不查旧状态（getVideo/produceStatus/loadCast 重查）。仅当 nodeTools 返回未知节点/未知函数错误时，才 getCanvasNodes 查一次纠正。findAssets 只查一次；searchLibrary 仅在 findAssets 有关键缺口时补查一次，缺口按决策停靠规则自动降级，不反复换词重查。
 3. **一次写成 contract**（模板见下），这是唯一一次分镜创作：不在思考里先写一版分镜再抄成 contract，不比较多套方案，不复述本手册规则。每轮思考只做本步决策。路线默认全沙雕直接写进 contract；仅当确有素材解决不了的段落才调一次 `node:judgeRoute` 并标 extraShots（见 AI 穿插规则），否则不调。
 4. **校验留痕最多一次**：`nodeTools(storyboard, node:validateScript, {text})`，text 由 contract 机械拼接（头部三行 + 每行 `description` + `speaker：「text」` + 禁止行），不另行创作分镜文本。校验无论过否，下一轮直接 produce 同一份 contract，**不改写、不重新规划**（格式问题 make 会再校验，contract 是事实源）。禁止默认调 setScriptFile / makePlan（预检不改变成片，只多一轮重写 contract）。
-5. **提交 produce**：`nodeTools(story, node:produce, {text:剧情原文, cast, episodeName, contract, idempotencyKey})`，contract 与第 3 步逐字相同。之后按异步规则轮询 produceStatus（waitSec=55），轮询间不查画布/文件/旧节点。
+5. **提交 produce prepare（草稿）**：`nodeTools(story, node:produce, {text:剧情原文, cast, episodeName, contract, idempotencyKey, mode:"prepare"})`，contract 与第 3 步逐字相同。轮询 produceStatus（waitSec=55）到 terminal，终态 result.data.files.project 是草稿工程路径。**不要 mode=final 一键出片绕过编辑**（仅兼容旧路径）。
+6. **编辑器精修（必走）**：`nodeTools(editor, node:inspectProject, {file:files.project})` 拿 rev+能力枚举+镜头摘要 → 一次 `nodeTools(editor, node:editProject, {file, baseRev:rev, ops:[...]})` 全片批量精修（表情/姿势 beats、站位、关键帧、相机、字幕，见下「编辑器接口」）→ 看返回 diagnostics 与 preview 预览帧，有明确问题再 editProject 纠正一次（同一镜头最多两轮）。
+7. **正式出片**：`nodeTools(editor, node:renderProject, {file})` 异步渲染，轮询 produceStatus 传其 jobId 到 terminal → qc 节点 runQc → video 节点 setVideo 回写。
 
-超预算处理：produce 前调用已达 8 次仍未提交时，停止一切探索与校验，立即用现有信息写 contract 并 produce；缺的信息按降级规则处理，不补查。
+超预算处理：produce 前调用已达 8 次仍未提交时，停止一切探索与校验，立即用现有信息写 contract 并 produce prepare；缺的信息按降级规则处理，不补查。编辑阶段预算：inspect 1 次 + editProject 1–2 次 + renderProject 1 次，不逐镜调用。
 
 ### contract 直达模板（照填，不设计新结构）
 
@@ -54,6 +56,21 @@ metadata:
 - **台词表/拆分契约（质量关键）**：produce 前先自写多镜分镜并转成 contract 传入，否则 make 规则兜底只出单镜旁白、质量不合格。contract 格式：`{title, lines:[{speaker,kind:"对白|旁白|内心",text,scene,scale:"全景|中景|近景|特写",camera:"固定|缓慢推近|快速推近",description:"Seedance时间行式精细描述：景别/运镜/站位着地/动作/表情",cast:[{name,expression,pose,flip}]}], extraShots:[{type:"ai",description,duration,insertAfter}]}`。一镜一句、10–12 镜、按「contract 直达模板」节拍骨架切换景别，description ≤40 字/行。
 - **班底选择**：虾仁剧情 cast=`xiaren`（虾仁/小女孩/饿狼/旁白，废墟场景）；大明 cast=`daming`；修仙 cast=`xiuxian`。cast 内角色名与 contract speaker/cast.name 逐字一致。
 - **AI 穿插按规则**：追逐/打斗等素材解决不了的镜头在 contract 里标 extraShots type=ai 独立段（前后结构化段拼接）；生成不可用/耗积分未批时 make 自动降级沙雕表达标注，不停靠、不删段。能用素材解决的不标 AI。
+
+## 编辑器接口（agent 用编辑器做片，不是操作 GUI）
+
+编辑器为方便 agent 使用而设计：你不操作 GUI、不手写整份 project.json，而是用语义 ops 批量编辑与 GUI 同一份工程（人工可打开同一文件联调，你的修改与人工修改靠 rev 版本号防覆盖）。
+
+- **inspectProject**：返回镜头/图层/演员摘要、角色能力枚举（合法 pose/expression）、当前 rev。表情姿势只能用枚举值；静态角色（renderKind=libraryImage，如小女孩/饿狼）不能换表情姿势，只能 transform/keyframes，硬换会被拒并返回合法值。
+- **editProject ops**（一次全片批量，时间用镜头内相对秒）：
+  - `performance{shot,actor,beats:[{at,pose,expression}]}` 表演节拍，如醒来 shock→站起 angry；系统自动合成同源姿势表情图层。
+  - `transform{shot,actor,cx,groundY,height,dx,dy,flip,z,visible}` 站位大小朝向；脚底 groundY 保持基线 700 附近，着地不悬空。
+  - `keyframes{shot,actor,prop:"cx|groundY|height|rot|alpha",points:[{at,value,ease}]}` 运动整段替换。
+  - `scene{shot,camera:{scale0,scale1,panx0,panx1}}` 相机只作用背景；人物特写用 transform 放大移位。
+  - `subtitle{shot,text}` 只改字幕文本（配音不变）；`element{action:addLayer|removeLayer,...}` 增删真素材图层；`shot{action:duplicate|remove|retime,duration}` 镜头增删改时长（自动联动时间轴）。
+- **事务语义**：baseRev 传 inspect 的 rev；任一 op 非法整批零写入，错误带 allowed 合法值，修正后整批重提，不要逐个试。成功返回新 rev、applied、diagnostics（出框/悬浮/重脸等程序诊断）、preview 同源预览帧路径。
+- **预览纪律**：能看图就目检预览帧（着地/表情/构图/字幕）；看不到图禁止声称目检，以 diagnostics 为准并在汇报中如实说明。同一镜头自纠最多两轮，未解决列入交付缺陷，不无限循环。
+- **精修重点**（草稿粗搭的已知欠缺，优先修）：表情与台词情绪对齐（爆点镜 shock/angry、收尾 smile）、姿势与动作对齐（追逐 run、指向 point-side、跌倒 fall）、人物站位不重叠不出框、景别切换靠 transform 放大做近景特写、字幕与台词一致。
 
 ## 硬规则（不可违反）
 

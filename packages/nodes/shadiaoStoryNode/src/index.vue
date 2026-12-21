@@ -103,10 +103,10 @@ function showJob(data: any) {
     data.progress?.finalMp4?.updatedDuringJob ? `成片：${data.progress.finalMp4.path}` : ""].filter(Boolean);
   outputs.value.result.value = JSON.stringify(data);
 }
-async function submitProduce(contract?: unknown, idempotencyKey?: string, force?: boolean) {
+async function submitProduce(contract?: unknown, idempotencyKey?: string, force?: boolean, mode?: string) {
   busy.value = true; error.value = "";
   try {
-    const json = await callBridge("/produce", { text: currentText(), cast: cast.value, name: episodeName.value, contract, idempotencyKey, force: force ? 1 : undefined });
+    const json = await callBridge("/produce", { text: currentText(), cast: cast.value, name: episodeName.value, contract, idempotencyKey, mode, force: force ? 1 : undefined });
     showJob(json.result?.data ?? {});
   } catch (e: any) { error.value = `produce 提交失败（参数/桥问题，job 未创建）：${e?.message ?? e}`; }
   busy.value = false;
@@ -159,13 +159,13 @@ nodeTools.register({
 });
 nodeTools.register({
   name: "produce",
-  description: "正式出片（异步 job，立即返回）：以节点内剧情+agent自写台词表/拆分契约提交 shadiao make 全流程 job（多镜分镜/找素材自动降级/配音/渲染/QC/画布节点导出），不停靠问人。必须传 contract：{title,lines:[{speaker,kind,text,scene,scale,camera,description,cast:[{name,expression,pose}]}],extraShots?}，一镜一句多镜、Seedance时间行语义、AI穿插镜 type=ai 独立段；不传 contract 只会规则兜底单镜旁白，质量不合格。提交秒回 jobId+status（queued/running），make 在后台跑数分钟；随后必须轮询 produceStatus 直到 terminal=true 才算出片结束，running 不是失败、不要重复提交（同 payload 重提会被幂等去重返回同一 job）。failed/timeout 后修因并 force=true 才新建 job 重提",
-  parameters: z.strictObject({ text: z.string().optional(), cast: z.enum(["daming", "xiuxian", "xiaren"]).optional(), episodeName: z.string().optional(), contract: z.union([z.record(z.string(), z.unknown()), z.array(z.unknown())]).optional(), idempotencyKey: z.string().optional(), force: z.boolean().optional() }),
+  description: "正式出片（异步 job，立即返回）：以节点内剧情+agent自写台词表/拆分契约提交 shadiao make 全流程 job（多镜分镜/找素材自动降级/配音/渲染/QC/画布节点导出），不停靠问人。必须传 contract：{title,lines:[{speaker,kind,text,scene,scale,camera,description,cast:[{name,expression,pose}]}],extraShots?}，一镜一句多镜、Seedance时间行语义、AI穿插镜 type=ai 独立段；不传 contract 只会规则兜底单镜旁白，质量不合格。提交秒回 jobId+status（queued/running），make 在后台跑数分钟；随后必须轮询 produceStatus 直到 terminal=true 才算出片结束，running 不是失败、不要重复提交（同 payload 重提会被幂等去重返回同一 job）。failed/timeout 后修因并 force=true 才新建 job 重提。mode=prepare 只出草稿工程不渲染（draft→editor 节点 editProject 精修→renderProject 出片，默认制作路径）；mode 缺省 final 一键出片仅兼容旧路径",
+  parameters: z.strictObject({ text: z.string().optional(), cast: z.enum(["daming", "xiuxian", "xiaren"]).optional(), episodeName: z.string().optional(), contract: z.union([z.record(z.string(), z.unknown()), z.array(z.unknown())]).optional(), idempotencyKey: z.string().optional(), force: z.boolean().optional(), mode: z.enum(["prepare", "final"]).optional() }),
   async execute(args) {
     if (args.text) storyText.value = args.text;
     if (args.cast) cast.value = args.cast;
     if (args.episodeName !== undefined) episodeName.value = args.episodeName;
-    await submitProduce(args.contract, args.idempotencyKey, args.force);
+    await submitProduce(args.contract, args.idempotencyKey, args.force, args.mode);
     return toolResult();
   },
 });
