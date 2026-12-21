@@ -29,7 +29,14 @@ const { id, nodeProps, outputs } = useNode({
   label: "沙雕分镜",
   outputs: { result: { dataType: "STRING", value: "" } },
 });
-const bridgeBase = "http://127.0.0.1:3210";
+// 桥地址：默认同源推导（画布在哪个主机打开，桥就在同主机 3210，跨设备可用）；
+// 覆盖：window.__SHADIAO_BRIDGE_BASE__ 或 localStorage["shadiao.bridgeBase"]（如桥走反代/异端口）。
+const bridgeBase = (() => {
+  const override = (window as any).__SHADIAO_BRIDGE_BASE__ || localStorage.getItem("shadiao.bridgeBase");
+  if (override) return String(override).replace(/\/$/, "");
+  const { protocol, hostname } = window.location;
+  return `${protocol}//${hostname || "127.0.0.1"}:3210`;
+})();
 const inputs = useNodeInputs();
 function incomingValue(handleId: string) {
   const value = inputs.getTargetValues(id, handleId)[0]?.value;

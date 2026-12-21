@@ -27,13 +27,21 @@ const { nodeProps, outputs } = useNode({
   label: "沙雕渲染QC",
   outputs: { result: { dataType: "STRING", value: "" } },
 });
+// 桥地址：默认同源推导（画布在哪个主机打开，桥就在同主机 3210，跨设备可用）；
+// 覆盖：window.__SHADIAO_BRIDGE_BASE__ 或 localStorage["shadiao.bridgeBase"]（如桥走反代/异端口）。
+const bridgeBase = (() => {
+  const override = (window as any).__SHADIAO_BRIDGE_BASE__ || localStorage.getItem("shadiao.bridgeBase");
+  if (override) return String(override).replace(/\/$/, "");
+  const { protocol, hostname } = window.location;
+  return `${protocol}//${hostname || "127.0.0.1"}:3210`;
+})();
 const busy = ref(false);
 const summary = ref("");
 const error = ref("");
 async function call(path: string, label: string) {
   busy.value = true; error.value = "";
   try {
-    const res = await fetch(`http://127.0.0.1:3210${path}`);
+    const res = await fetch(`${bridgeBase}${path}`);
     const json = await res.json();
     summary.value = `${label} exit=${json.exit}（shadiao CLI）`;
     outputs.value.result.value = JSON.stringify(json.result?.data ?? {});

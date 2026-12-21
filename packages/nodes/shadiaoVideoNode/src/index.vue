@@ -32,7 +32,14 @@ const { node, nodeProps, outputs } = useNode({
 // 成片回写存 node.data（随画布 JSON 持久化，同 videoGenerationNode 的 data 写法）；
 // 未回写时保持旧默认：桥 /video 的大明 v5.1。produce 出新片后 agent 调 setVideo 指向新片。
 const data = computed(() => node.data as { videoPath?: string; videoUrl?: string; videoTitle?: string; videoMeta?: string });
-const bridgeBase = "http://127.0.0.1:3210";
+// 桥地址：默认同源推导（画布在哪个主机打开，桥就在同主机 3210，跨设备可用）；
+// 覆盖：window.__SHADIAO_BRIDGE_BASE__ 或 localStorage["shadiao.bridgeBase"]（如桥走反代/异端口）。
+const bridgeBase = (() => {
+  const override = (window as any).__SHADIAO_BRIDGE_BASE__ || localStorage.getItem("shadiao.bridgeBase");
+  if (override) return String(override).replace(/\/$/, "");
+  const { protocol, hostname } = window.location;
+  return `${protocol}//${hostname || "127.0.0.1"}:3210`;
+})();
 const videoUrl = computed(() => data.value.videoUrl
   || (data.value.videoPath ? `${bridgeBase}/video?file=${encodeURIComponent(data.value.videoPath)}` : `${bridgeBase}/video`));
 const videoTitle = computed(() => data.value.videoTitle || "大明8 复刻 v5.1");
