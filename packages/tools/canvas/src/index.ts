@@ -2,6 +2,37 @@ import { z } from "zod";
 import type { ToolPlugin } from "@toonflow/tools-scaffold/runtime";
 import { canvasOperations } from "./runtime";
 
+// 节点工具结果图片约定：execute 返回对象可带 images: [{data(base64),
+// mimeType, label?}]，此处转成 image content 附件给模型目检（与 browser
+// 工具同形），文本/details 只留元数据，避免 base64 塞进文本上下文与
+// 会话持久化。校验失败的图片丢弃并在文本里注明，不让整次调用失败。
+const imageMimeTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+const maxImages = 4;
+const maxImageBase64Chars = 2 * 1024 * 1024;
+
+function splitImages(result: unknown) {
+  if (!result || typeof result !== "object" || Array.isArray(result) || !("images" in result)) {
+    return { text: result ?? null, images: [] as { type: "image"; data: string; mimeType: string }[] };
+  }
+  const { images: raw, ...rest } = result as Record<string, unknown>;
+  const images: { type: "image"; data: string; mimeType: string }[] = [];
+  const meta: Record<string, unknown>[] = [];
+  for (const item of Array.isArray(raw) ? raw.slice(0, maxImages) : []) {
+    const image = item as { data?: unknown; mimeType?: unknown; label?: unknown } | null;
+    const valid = image && typeof image.data === "string" && image.data.length > 0
+      && image.data.length <= maxImageBase64Chars && image.data.length % 4 === 0
+      && /^[A-Za-z0-9+/]+={0,2}$/.test(image.data)
+      && typeof image.mimeType === "string" && imageMimeTypes.has(image.mimeType);
+    if (valid) {
+      images.push({ type: "image", data: image.data as string, mimeType: image.mimeType as string });
+      meta.push({ label: typeof image.label === "string" ? image.label.slice(0, 200) : undefined, mimeType: image.mimeType, attached: true });
+    } else {
+      meta.push({ attached: false, note: "图片附件不合法（mime/base64/大小），已丢弃" });
+    }
+  }
+  return { text: { ...rest, images: meta }, images };
+}
+
 const plugin: ToolPlugin = {
   validateConfig(config) {
     if (Object.keys(config).length) throw new Error("画布操作工具没有配置项");
@@ -23,7 +54,11 @@ const plugin: ToolPlugin = {
       executionMode: ["addCanvas", "switchCanvas", "renameCanvas"].includes(operation.name) ? "sequential" : "parallel",
       async execute(_id, params, signal) {
         const result = await canvas.call({ name: operation.name, args: operation.parameters.parse(params) }, signal);
-        return { content: [{ type: "text", text: JSON.stringify(result ?? null) }], details: result };
+        const { text, images } = splitImages(result);
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify(text) }, ...images],
+          details: text,
+        };
       },
     }));
   },

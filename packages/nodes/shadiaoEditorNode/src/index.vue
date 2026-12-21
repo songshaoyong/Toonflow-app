@@ -5,7 +5,7 @@
       <el-input v-model="projectFile" placeholder="project.json 路径（shadiao-animation 内）" @keydown.stop />
       <el-input v-model="editorNode" placeholder="编辑器节点 id（?node=，可选）" @keydown.stop />
       <div class="row">
-        <el-button type="primary" :loading="busy" @click="openEditor">打开场景编辑器</el-button>
+        <el-button type="primary" :loading="busy" @click="() => openEditor()">打开场景编辑器</el-button>
         <el-button :loading="busy" @click="validateProject">校验细节项目</el-button>
       </div>
       <div v-if="summary" class="summary">{{ summary }}</div>
@@ -51,6 +51,9 @@ const busy = ref(false);
 const summary = ref("");
 const lines = ref<string[]>([]);
 const error = ref("");
+// 预览图 base64 只进工具结果 images（canvas 工具转 image content 供模型
+// 目检），绝不写进 outputs/画布 JSON，避免 MB 级数据落盘。
+const previewImages = ref<{ label?: string; mimeType: string; data: string }[]>([]);
 function currentFile() { return projectFile.value.trim() || incomingValue("projectFile").trim(); }
 async function openEditor(shouldOpen = true) {
   busy.value = true; error.value = "";
@@ -82,7 +85,11 @@ function toolResult() {
   if (error.value) throw new Error(error.value);
   let result: unknown = outputs.value.result.value;
   try { result = JSON.parse(outputs.value.result.value); } catch { /* 保留原文 */ }
-  return { summary: summary.value, lines: lines.value, result };
+  // images 约定：canvas 工具把 images 转成 image content 附件给模型，
+  // 文本结果里只留元数据（见 packages/tools/canvas）。
+  return previewImages.value.length
+    ? { summary: summary.value, lines: lines.value, result, images: previewImages.value }
+    : { summary: summary.value, lines: lines.value, result };
 }
 
 nodeTools.register({
@@ -109,15 +116,22 @@ nodeTools.register({
 
 
 async function editCall(path: string, body: Record<string, unknown>) {
-  busy.value = true; error.value = "";
+  busy.value = true; error.value = ""; previewImages.value = [];
   try {
     const json = await callBridge(path, body);
     const data = json.result?.data ?? json.result ?? {};
+    if (Array.isArray(data.previewImages)) {
+      previewImages.value = data.previewImages
+        .filter((im: any) => typeof im?.data === "string" && typeof im?.mimeType === "string")
+        .map((im: any) => ({ label: im.label, mimeType: im.mimeType, data: im.data }));
+      data.previewImages = data.previewImages.map((im: any) => ({ label: im.label, mimeType: im.mimeType, path: im.path, bytes: im.bytes, attached: true }));
+    }
     summary.value = data.ok === false || json.exit
       ? `编辑接口返回 exit=${json.exit}（看 result.errors 按 allowed 修正整批重提）`
       : `编辑接口成功 rev=${data.rev ?? ""} ${(data.applied ?? []).join("；")}`;
     lines.value = [data.hint ?? "",
       ...(data.preview ?? []).map((f: any) => `预览帧 ${f.shot} ${f.path}`),
+      previewImages.value.length ? `预览拼图已附图片附件（${previewImages.value.length} 张）供目检` : (data.previewImageNote ?? ""),
       ...(data.diagnostics ?? []).map((d: any) => `诊断 ${d.shot} ${d.code}`)].filter(Boolean);
     outputs.value.result.value = JSON.stringify(data);
   } catch (e: any) { error.value = `编辑接口失败：${e?.message ?? e}`; }
@@ -136,7 +150,7 @@ nodeTools.register({
 });
 nodeTools.register({
   name: "editProject",
-  description: "用语义 ops 批量编辑 detail 工程（与 GUI 编辑器同一 project.json，人工可打开联调；不要操作 GUI、不要手写整份 JSON）。一次提交全片修改：ops 数组元素 {op,shot,...}，op ∈ performance{actor,beats:[{at相对秒,pose,expression}]} / transform{actor|cx,groundY,height,dx,dy,flip,z,visible} / keyframes{actor,prop,points:[{at,value,ease}]} / element{action:addLayer|removeLayer,layer|layerId} / scene{background:{src},camera:{scale0,scale1,panx0,panx1}} / subtitle{text} / shot{action:duplicate|remove|retime,duration} / setFields{layer,fields}。baseRev 传 inspect 的 rev（版本冲突会拒绝覆盖，重新 inspect 再提）。整批原子：任一 op 非法零写入且错误带 allowed 合法值，修正后整批重提。成功返回新 rev、applied、diagnostics 诊断、preview 同源预览帧路径（能看图就目检着地/表情/构图，看不到图禁止声称目检，以 diagnostics 为准；同一镜头自纠最多两轮）",
+  description: "用语义 ops 批量编辑 detail 工程（与 GUI 编辑器同一 project.json，人工可打开联调；不要操作 GUI、不要手写整份 JSON）。一次提交全片修改：ops 数组元素 {op,shot,...}，op ∈ performance{actor,beats:[{at相对秒,pose,expression}]} / transform{actor|cx,groundY,height,dx,dy,flip,z,visible} / keyframes{actor,prop,points:[{at,value,ease}]} / element{action:addLayer|removeLayer,layer|layerId} / scene{background:{src},camera:{scale0,scale1,panx0,panx1}} / subtitle{text} / shot{action:duplicate|remove|retime,duration} / setFields{layer,fields}。baseRev 传 inspect 的 rev（版本冲突会拒绝覆盖，重新 inspect 再提）。整批原子：任一 op 非法零写入且错误带 allowed 合法值，修正后整批重提。成功返回新 rev、applied、diagnostics 数值诊断（出框/着地/重叠/遮挡）、layout 包围盒、preview 同源预览帧路径，且预览拼图以图片附件随结果返回——必须目检图片（着地/表情/构图/字幕/遮挡）再决定是否纠正；若结果无图片附件禁止声称目检，以 diagnostics/layout 为准。同一镜头自纠最多两轮",
   parameters: z.strictObject({ file: z.string().optional(), baseRev: z.number().optional(), ops: z.array(z.record(z.string(), z.unknown())).min(1) }),
   async execute(args) {
     if (args.file !== undefined) projectFile.value = args.file;

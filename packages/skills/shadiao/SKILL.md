@@ -25,8 +25,8 @@ metadata:
 2. **一轮并行三调用**（互不依赖，同轮发出）：`nodeTools(story, node:setStory, {text:剧情原文, cast, episodeName})` + `nodeTools(character, node:loadCast, {cast})` + `nodeTools(asset, node:findAssets, {queries:[剧情里的角色/场景/关键物名词，一次列全]})`。画布节点 id 固定为 story/storyboard/asset/library/character/editor/voice/render/qc/video，函数名以本手册为准——**禁止开工探索**：不调 getCanvas/getCanvasEdges/getCanvasNodes/findCanvasNodes/getNodeTools/ls，不查旧状态（getVideo/produceStatus/loadCast 重查）。仅当 nodeTools 返回未知节点/未知函数错误时，才 getCanvasNodes 查一次纠正。findAssets 只查一次；searchLibrary 仅在 findAssets 有关键缺口时补查一次，缺口按决策停靠规则自动降级，不反复换词重查。
 3. **一次写成 contract**（模板见下），这是唯一一次分镜创作：不在思考里先写一版分镜再抄成 contract，不比较多套方案，不复述本手册规则。每轮思考只做本步决策。路线默认全沙雕直接写进 contract；仅当确有素材解决不了的段落才调一次 `node:judgeRoute` 并标 extraShots（见 AI 穿插规则），否则不调。
 4. **校验留痕最多一次**：`nodeTools(storyboard, node:validateScript, {text})`，text 由 contract 机械拼接（头部三行 + 每行 `description` + `speaker：「text」` + 禁止行），不另行创作分镜文本。校验无论过否，下一轮直接 produce 同一份 contract，**不改写、不重新规划**（格式问题 make 会再校验，contract 是事实源）。禁止默认调 setScriptFile / makePlan（预检不改变成片，只多一轮重写 contract）。
-5. **提交 produce prepare（草稿）**：`nodeTools(story, node:produce, {text:剧情原文, cast, episodeName, contract, idempotencyKey, mode:"prepare"})`，contract 与第 3 步逐字相同。轮询 produceStatus（waitSec=55）到 terminal，终态 result.data.files.project 是草稿工程路径。**不要 mode=final 一键出片绕过编辑**（仅兼容旧路径）。
-6. **编辑器精修（必走）**：`nodeTools(editor, node:inspectProject, {file:files.project})` 拿 rev+能力枚举+镜头摘要 → 一次 `nodeTools(editor, node:editProject, {file, baseRev:rev, ops:[...]})` 全片批量精修（表情/姿势 beats、站位、关键帧、相机、字幕，见下「编辑器接口」）→ 看返回 diagnostics 与 preview 预览帧，有明确问题再 editProject 纠正一次（同一镜头最多两轮）。
+5. **提交 produce prepare（草稿）**：`nodeTools(story, node:produce, {text:剧情原文, cast, episodeName, contract, idempotencyKey, mode:"prepare"})`，contract 与第 3 步逐字相同。轮询 produceStatus（waitSec=55）到 terminal，终态 result.data.files.project 是草稿工程路径。**不要 mode=final 一键出片绕过编辑**（仅兼容旧路径）。prepare 若因同名旧集精修冲突失败（conflict/精修保护），**禁止复用旧工程冒充本轮草稿**：episodeName 加后缀（如「-2」）换新 idempotencyKey 重提 prepare 一次。
+6. **编辑器精修（必走）**：`nodeTools(editor, node:inspectProject, {file:files.project})` 拿 rev+能力枚举+镜头摘要 → 一次 `nodeTools(editor, node:editProject, {file, baseRev:rev, ops:[...]})` 全片批量精修（表情/姿势 beats、站位、关键帧、相机、字幕，见下「编辑器接口」）→ **必须目检 editProject 返回的图片附件预览拼图**（着地/表情/构图/字幕/遮挡）并结合 diagnostics/layout 数值判断，有明确问题再 editProject 纠正一次（同一镜头最多两轮）；汇报必须写目检结论。editProject 不可跳过（只 inspect 不 edit 等于没精修、没预览）。
 7. **正式出片**：`nodeTools(editor, node:renderProject, {file})` 异步渲染，轮询 produceStatus 传其 jobId 到 terminal → qc 节点 runQc → video 节点 setVideo 回写。
 
 超预算处理：produce 前调用已达 8 次仍未提交时，停止一切探索与校验，立即用现有信息写 contract 并 produce prepare；缺的信息按降级规则处理，不补查。编辑阶段预算：inspect 1 次 + editProject 1–2 次 + renderProject 1 次，不逐镜调用。
@@ -68,9 +68,10 @@ metadata:
   - `keyframes{shot,actor,prop:"cx|groundY|height|rot|alpha",points:[{at,value,ease}]}` 运动整段替换。
   - `scene{shot,camera:{scale0,scale1,panx0,panx1}}` 相机只作用背景；人物特写用 transform 放大移位。
   - `subtitle{shot,text}` 只改字幕文本（配音不变）；`element{action:addLayer|removeLayer,...}` 增删真素材图层；`shot{action:duplicate|remove|retime,duration}` 镜头增删改时长（自动联动时间轴）。
-- **事务语义**：baseRev 传 inspect 的 rev；任一 op 非法整批零写入，错误带 allowed 合法值，修正后整批重提，不要逐个试。成功返回新 rev、applied、diagnostics（出框/悬浮/重脸等程序诊断）、preview 同源预览帧路径。
-- **预览纪律**：能看图就目检预览帧（着地/表情/构图/字幕）；看不到图禁止声称目检，以 diagnostics 为准并在汇报中如实说明。同一镜头自纠最多两轮，未解决列入交付缺陷，不无限循环。
+- **事务语义**：baseRev 传 inspect 的 rev；任一 op 非法整批零写入，错误带 allowed 合法值，修正后整批重提，不要逐个试。成功返回新 rev、applied、diagnostics（出框/悬浮/重叠/遮挡/重脸等带数值的程序诊断）、layout（触及镜头每层包围盒 bbox/cx/groundY/height）、preview 同源预览帧路径，预览拼图以图片附件随工具结果返回。
+- **预览纪律**：editProject 返回的图片附件是触及镜头的同源预览拼图，必须目检（着地/表情/构图/字幕/遮挡）并结合 diagnostics 数值与 layout 包围盒判断，发现问题再 editProject 纠正；汇报时说明目检结论。若某次结果没有图片附件（如 previewImageNote 说明未附图），禁止声称目检，以 diagnostics/layout 为准并如实说明。同一镜头自纠最多两轮，未解决列入交付缺陷，不无限循环。
 - **精修重点**（草稿粗搭的已知欠缺，优先修）：表情与台词情绪对齐（爆点镜 shock/angry、收尾 smile）、姿势与动作对齐（追逐 run、指向 point-side、跌倒 fall）、人物站位不重叠不出框、景别切换靠 transform 放大做近景特写、字幕与台词一致。
+- **ops 预算（防 deliberation 卡死）**：inspect 后直接套配方写 ops，不逐镜分析工程 JSON：每镜最多 2 个 op（主角 performance 1 个 + 必要时 transform/keyframes 1 个），全片 ≤24 ops，一次提交。站位数值照 inspect 摘要微调（cx±120、height 按景别 420/560/680 三档、groundY=700），不推导像素几何、不复述每层图层。写 ops 的思考超过一轮即按配方默认提交，问题靠预览拼图+diagnostics 纠正。
 
 ## 硬规则（不可违反）
 
