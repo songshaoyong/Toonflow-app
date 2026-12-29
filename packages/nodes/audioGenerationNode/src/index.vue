@@ -253,7 +253,7 @@ async function replaceOutput(event: Event) {
   if (!file || busy.value || disposed) return;
   const mimeType = getMediaMimeType(file);
   if (!mimeType.startsWith("audio/")) return void showNodeError("请选择音频文件", "音频替换失败");
-  if (!file.size || file.size > 100 * 1024 * 1024) return void showNodeError("音频不能为空且不能超过 100 MB", "音频替换失败");
+  if (!file.size || file.size > 1024 * 1024 * 1024) return void showNodeError("音频不能为空且不能超过 1 GB", "音频替换失败");
   uploading.value = true;
   try {
     const workspace = files.getWorkspaceFiles();

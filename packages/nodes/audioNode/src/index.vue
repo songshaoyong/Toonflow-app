@@ -123,7 +123,7 @@ nodeTools.register({
     try {
       const content = await files.getWorkspaceFiles().read(path);
       signal?.throwIfAborted();
-      if (!content.byteLength || content.byteLength > 100 * 1024 * 1024) throw new Error("音频不能为空且不能超过 100 MB");
+      if (!content.byteLength || content.byteLength > 1024 * 1024 * 1024) throw new Error("音频不能为空且不能超过 1 GB");
       outputs.value.audio = { dataType: "AUDIO", value: { url: path, mimeType } };
       return outputs.value.audio;
     } finally {
@@ -148,7 +148,7 @@ async function setAudioFile(file: File) {
   if (uploading.value || transcribing.value || actions.value?.processing) return;
   const mimeType = getMediaMimeType(file);
   if (!mimeType.startsWith("audio/")) return void ElMessage.error("请选择音频文件");
-  if (!file.size || file.size > 100 * 1024 * 1024) return void ElMessage.error("音频不能为空且不能超过 100 MB");
+  if (!file.size || file.size > 1024 * 1024 * 1024) return void ElMessage.error("音频不能为空且不能超过 1 GB");
   uploading.value = true;
   try {
     const url = await files.uploadFile(file);

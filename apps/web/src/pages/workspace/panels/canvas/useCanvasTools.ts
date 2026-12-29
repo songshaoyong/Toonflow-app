@@ -175,7 +175,7 @@ export function useCanvasTools(options: {
         if (!directory) throw new Error("请先选择工作目录");
         const content = await useWorkspaceFiles(directory).read(path);
         signal.throwIfAborted();
-        if (!content.byteLength || content.byteLength > 100 * 1024 * 1024) throw new Error("音频不能为空且不能超过 100 MB");
+        if (!content.byteLength || content.byteLength > 1024 * 1024 * 1024) throw new Error("音频不能为空且不能超过 1 GB");
         const url = URL.createObjectURL(new Blob([content]));
         try {
           return await transcribeBrowserAudio(url, { lang, signal });

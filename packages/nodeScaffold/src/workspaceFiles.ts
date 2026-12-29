@@ -15,6 +15,8 @@ export interface WorkspaceFiles {
   rename(path: string, target: string): Promise<void>;
   remove(path: string, recursive?: boolean): Promise<void>;
   mkdir(path: string): Promise<void>;
+  /** 可直接交给媒体元素的服务端地址；桌面端工作区可能无法免鉴权访问时返回 undefined。 */
+  readUrl?(path: string): string | undefined;
 }
 
 function getNodeDirectory(nodeId: string) {
@@ -23,6 +25,7 @@ function getNodeDirectory(nodeId: string) {
 }
 
 export async function uploadNodeFile(files: WorkspaceFiles, nodeId: string, file: File) {
+  if (file.size > 1024 * 1024 * 1024) throw new Error(`${file.name}：文件不能超过 1 GB`);
   const directory = getNodeDirectory(nodeId);
   for (const path of ["assets", directory]) {
     await files.mkdir(path).catch((error: { response?: { data?: { data?: { code?: string } } } }) => {
@@ -76,6 +79,12 @@ export function useNodeFiles() {
       if (!value || !ready) return;
       try {
         const files = getWorkspaceFiles();
+        // ACT: 服务器部署下直接用服务端地址按需读取，避免整文件 Blob 占据浏览器媒体资源；桌面端仍用 Blob 携带鉴权。
+        const directUrl = files.readUrl?.(value.url);
+        if (directUrl) {
+          fileUrl.value = directUrl;
+          return;
+        }
         shared = files.acquireUrl?.(value.url, value.mimeType);
         if (shared) {
           const sharedUrl = await shared.url;

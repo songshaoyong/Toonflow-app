@@ -312,7 +312,7 @@ async function replaceOutput(event: Event) {
   if (!file || generating.value || deleting.value || uploading.value || disposed) return;
   const mimeType = getMediaMimeType(file);
   if (!mimeType.startsWith("video/")) return void showNodeError("请选择视频文件", "视频替换失败");
-  if (!file.size || file.size > 100 * 1024 * 1024) return void showNodeError("视频不能为空且不能超过 100 MB", "视频替换失败");
+  if (!file.size || file.size > 1024 * 1024 * 1024) return void showNodeError("视频不能为空且不能超过 1 GB", "视频替换失败");
   uploading.value = true;
   try {
     const workspace = files.getWorkspaceFiles();

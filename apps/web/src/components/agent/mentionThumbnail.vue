@@ -1,7 +1,7 @@
 <template>
   <span ref="element" class="mentionThumbnail" aria-hidden="true" :aria-busy="preparingPreview" :title="preparingPreview ? '正在生成兼容预览…' : previewError || undefined">
     <template v-if="mediaSrc && !failed && !preparingPreview && !previewError">
-      <video v-if="thumbnail?.mimeType.startsWith('video/')" :src="mediaSrc" preload="auto" muted playsinline @loadeddata="handleLoaded" @error="handleError" />
+      <video v-if="thumbnail?.mimeType.startsWith('video/')" :src="mediaSrc" preload="metadata" muted playsinline @loadeddata="handleLoaded" @error="handleError" />
       <img v-else :src="mediaSrc" alt="" draggable="false" @load="handleLoaded" @error="handleError" />
     </template>
     <slot v-else />
@@ -11,6 +11,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
+import { actualPlatform } from "@/lib/platform";
 import { useMediaPreview } from "@toonflow/node-shared/mediaPreview";
 
 const props = defineProps<{ thumbnail?: { url: string; mimeType: string }; directory?: string; globalAsset?: boolean }>();
@@ -36,8 +37,13 @@ watch([inView, () => props.thumbnail?.url, () => props.thumbnail?.mimeType, () =
     return;
   }
   if (!directory) return;
+  // ACT: 服务器部署下视频缩略图直接用服务端地址按需 Range 读取，避免整文件 Blob 并发占据浏览器媒体资源。
+  if (mimeType?.startsWith("video/") && !actualPlatform.isDesktop) {
+    previewUrl.value = `/api/workspaces/files/read?directory=${encodeURIComponent(directory)}&path=${encodeURIComponent(path)}`;
+    return;
+  }
   let cancelled = false;
-  // ACT: 仅加载可见项并复用文件缓存；视频仍读取完整 Blob，大文件可改为服务端缩略图。
+  // ACT: 仅加载可见项并复用文件缓存；图片体积小，仍用 Blob 保证鉴权头生效。
   const preview = useWorkspaceFiles(directory).acquireUrl(path, mimeType);
   onCleanup(() => { cancelled = true; preview.release(); });
   try {

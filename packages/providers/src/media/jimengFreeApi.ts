@@ -24,7 +24,7 @@ const version = "2.0.0";
 
 const POLL_INTERVAL_MS = 3000;
 const POLL_SLOW_INTERVAL_MS = 5000;
-const VIDEO_TIMEOUT_MS = 20 * 60_000;
+const VIDEO_TIMEOUT_MS = 60 * 60_000;
 const IMAGE_TIMEOUT_MS = 10 * 60_000;
 
 type ApiPayload = Record<string, any>;
@@ -40,6 +40,27 @@ function mediaUrl(input: MediaInput) {
   if (input.type === "url") return input.url;
   const data = input.type === "binary" ? Buffer.from(input.data).toString("base64") : input.data;
   return data.startsWith("data:") ? data : `data:${input.mimeType};base64,${data}`;
+}
+
+type ReferencedVideoRequest = VideoRequest & {
+  referenceOrder?: ({ type: "image" | "video" | "audio"; index: number } | { type: "firstFrame" | "lastFrame" | "text" })[];
+};
+
+/**
+ * 把节点写入的 {{ref N}} 标记换成 MiniMax 能识别的“图片1 / 视频1 / 音频1”。
+ * 序号按各类型数组分别编号，与提交时 imageUrls / videoUrls / audioUrls 的顺序一致。
+ */
+function videoPrompt(request: ReferencedVideoRequest) {
+  return String(request.prompt ?? "").replace(/\{\{ref (\d+)\}\}/g, (marker, number: string) => {
+    const reference = request.referenceOrder?.[Number(number) - 1];
+    if (!reference) return marker;
+    if (reference.type === "text") return `参考 ${Number(number)}`;
+    if (reference.type === "firstFrame") return "首帧";
+    if (reference.type === "lastFrame") return "尾帧";
+    if (!Number.isSafeInteger(reference.index)) return marker;
+    const labels = { image: "图片", video: "视频", audio: "音频" } as const;
+    return `${labels[reference.type]}${reference.index + 1}`;
+  });
 }
 
 function messageOf(payload: unknown, fallback: string) {
@@ -156,7 +177,7 @@ async function pollVideo(context: ProviderContext, baseUrl: string, apiKey: stri
     }
     await wait(signal, attempt < 10 ? POLL_INTERVAL_MS : POLL_SLOW_INTERVAL_MS);
   }
-  throw new Error("视频生成超时（20 分钟），请稍后到服务端确认该任务是否已完成");
+  throw new Error(`视频生成超时（${Math.round(VIDEO_TIMEOUT_MS / 60_000)} 分钟），请稍后到服务端确认该任务是否已完成`);
 }
 
 export default {
@@ -326,9 +347,10 @@ export default {
       id: "minimax:h3",
       label: "MiniMax H3-RH Enhanced（多模态参考）",
       type: "video",
-      mode: ["text", "singleImage", "endFrameOptional"],
+      mode: ["text", "startFrameOptional", "endFrameOptional", ["imageReference:9", "videoReference:3", "audioReference:3"]],
+      audio: "optional",
       durationResolutionMap: [
-        { duration: [5, 15], resolution: ["480p", "768P", "1080p", "2K"] },
+        { duration: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], resolution: ["480p", "768P", "1080p", "2K"] },
       ],
     },
   ] satisfies ProviderModel[],
@@ -376,16 +398,32 @@ export default {
     if (request.firstFrame) frames.push(mediaUrl(request.firstFrame));
     if (request.lastFrame) frames.push(mediaUrl(request.lastFrame));
     const images = (request.images ?? []).map(mediaUrl);
+    const videos = (request.videos ?? []).map(mediaUrl);
+    const audios = (request.audios ?? []).map(mediaUrl);
     const isMuse = request.model.toLowerCase().startsWith("muse:");
+    const isMinimax = request.model.trim().toLowerCase().startsWith("minimax");
 
     const body: Record<string, unknown> = {
       model: request.model,
-      prompt: request.prompt,
+      // MiniMax 的引用序号按类型分别从 1 开始，提交前把 {{ref N}} 换成“图片1 / 视频1 / 音频1”。
+      prompt: isMinimax ? videoPrompt(request as ReferencedVideoRequest) : request.prompt,
       ...(request.duration ? { duration: request.duration } : {}),
       ...(request.ratio ? { ratio: request.ratio } : {}),
       ...(request.resolution ? { resolution: request.resolution } : {}),
     };
-    if (isMuse) {
+    if (isMinimax) {
+      // ACT: 混合参考按类型分别提交，本服务会按数组顺序上传素材，序号与提示词引用一致。
+      const mode = request.mode ?? (frames.length ? "startFrameOptional" : videos.length || audios.length ? [] : images.length ? "singleImage" : "text");
+      if (Array.isArray(mode)) {
+        if (images.length) body.imageUrls = images.slice(0, 9);
+        if (videos.length) body.videoUrls = videos.slice(0, 3);
+        if (audios.length) body.audioUrls = audios.slice(0, 3);
+      } else if (mode === "singleImage") {
+        if (images.length) body.imageUrls = images.slice(0, 1);
+      } else if (mode === "startEndRequired" || mode === "endFrameOptional" || mode === "startFrameOptional") {
+        if (frames.length) body.imageUrls = frames.slice(0, 2);
+      }
+    } else if (isMuse) {
       // Muse2API 没有独立的尾帧参数，首帧排在最前，其余作为参考图。
       const references = [...frames, ...images];
       if (references.length) body.images = references;

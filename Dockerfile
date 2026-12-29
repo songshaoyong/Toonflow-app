@@ -2,8 +2,9 @@ FROM oven/bun:1.4.3
 
 WORKDIR /app
 
+# ACT: 系统依赖与业务代码无关，放在 COPY 之前；改代码重建时可直接命中缓存，避免重装 Chromium。
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates ffmpeg \
+    && apt-get install -y --no-install-recommends ca-certificates ffmpeg chromium \
     && rm -rf /var/lib/apt/lists/*
 
 COPY . .
@@ -14,11 +15,6 @@ RUN bun install --frozen-lockfile
 RUN bun run build:server \
     && mkdir -p data/workspaces/myProject \
     && chown -R bun:bun data
-
-# ACT: 抖音等需要真实浏览器的工具在容器内运行，Chromium 只增加运行时依赖，不影响构建缓存。
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends chromium \
-    && rm -rf /var/lib/apt/lists/*
 
 ENV NODE_ENV=production
 ENV TOONFLOW_DATA_DIR=/app/data

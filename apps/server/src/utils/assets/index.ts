@@ -5,7 +5,7 @@ import conf from "@/utils/conf";
 import { isWithin, lockWorkspaceFiles, protectWorkspaceRoot, renameWorkspaceFile, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
 import { mentionAssetType, type MentionAsset, type MentionQuery } from "@/agent/mentionSources";
 
-const maxAssetBytes = 100 * 1024 * 1024;
+const maxAssetBytes = 1024 * 1024 * 1024;
 type AssetSearch = { key: string; directory: string; offset: number; touched: number; busy: boolean; iterator: AsyncGenerator<MentionAsset>;
   timer: ReturnType<typeof setTimeout>; closing?: Promise<void> };
 const assetSearches = new Map<string, AssetSearch>();
@@ -30,9 +30,9 @@ async function resolveAssetPath(path: string) {
 async function readAssetContents(path: string, signal?: AbortSignal) {
   const info = await lstat(path);
   if (!info.isFile()) throw new Error("只能读取普通素材文件");
-  if (info.size > maxAssetBytes) throw new Error("素材文件不能超过 100 MB");
+  if (info.size > maxAssetBytes) throw new Error("素材文件不能超过 1 GB");
   const content = await readFile(path, { signal });
-  if (content.byteLength > maxAssetBytes) throw new Error("素材文件不能超过 100 MB");
+  if (content.byteLength > maxAssetBytes) throw new Error("素材文件不能超过 1 GB");
   return content;
 }
 
@@ -48,7 +48,7 @@ export async function readAssetFile(path: string, signal?: AbortSignal) {
 }
 
 export async function writeAssetFile(path: string, content: string | Uint8Array, revision?: string) {
-  if (Buffer.byteLength(content) > maxAssetBytes) throw new Error("素材文件不能超过 100 MB");
+  if (Buffer.byteLength(content) > maxAssetBytes) throw new Error("素材文件不能超过 1 GB");
   const target = await resolveAssetPath(path);
   const release = lockWorkspaceFiles([target.path]);
   try {

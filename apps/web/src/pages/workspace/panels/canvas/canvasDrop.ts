@@ -109,6 +109,7 @@ export async function importCanvasFiles(droppedFiles: File[], position: { x: num
     try {
       const { mimeType, kind, type } = getCanvasFileType(file);
       if (!kind || !type) throw new Error(`${file.name}：该文件类型暂不支持导入画布`);
+      if (file.size > 1024 * 1024 * 1024) throw new Error(`${file.name}：文件不能超过 1 GB`);
       if (!availableNodes.some(node => node.type === type)) throw new Error(`${file.name}：请先安装并启用对应的基础节点`);
       let output: NodeOutput | undefined;
       let textSnapshot: string | undefined;

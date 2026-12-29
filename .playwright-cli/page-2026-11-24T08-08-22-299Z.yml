@@ -1,0 +1,329 @@
+- generic [active] [ref=e1]:
+  - main [ref=e3]:
+    - generic [ref=e6]:
+      - generic [ref=e8] [cursor=pointer]:
+        - generic:
+          - img:
+            - img "Edge from ebe65d1b-ada5-4486-8e8a-1fa91d49343e to 65fe7fa7-fe87-4231-a883-fb6f28972f7f" [ref=e9]
+          - img:
+            - img "Edge from ebe65d1b-ada5-4486-8e8a-1fa91d49343e to 63153804-3cec-4ef2-9f1d-ea8fa414b904" [ref=e12]
+          - img:
+            - img "Edge from c79c6a0d-277f-489d-9a7d-ef8dc687014a to 92b6df5e-0059-4bd0-8cdd-d67d667ff44a" [ref=e15]
+          - img:
+            - img "Edge from c79c6a0d-277f-489d-9a7d-ef8dc687014a to 87cab4bc-73c4-433e-8bc5-0bbb3555df09" [ref=e18]
+          - generic:
+            - generic [ref=e22]:
+              - generic "视频生成（双击编辑名称）" [ref=e28]: 视频生成
+              - generic [ref=e29]:
+                - generic [ref=e33]:
+                  - generic "生成视频"
+                  - generic:
+                    - button "播放视频"
+                    - generic: 0:00
+                    - generic:
+                      - generic:
+                        - slider "视频播放进度"
+                    - generic: /0:10
+                    - generic:
+                      - button "静音视频"
+                    - generic:
+                      - button "截取视频帧"
+                    - button "全屏视频"
+                - generic "图片、视频、音频、文本输入 · IMAGE / VIDEO / AUDIO / STRING" [ref=e34]
+                - generic "视频输出 · VIDEO" [ref=e35]
+                - button "调整节点大小（方向键微调）" [ref=e36]
+            - generic [ref=e38]:
+              - generic "pasted-media-1793954971230-1.png（双击编辑名称）" [ref=e44]: pasted-media-1793954971230-1.png
+              - generic [ref=e45]:
+                - img "节点图片" [ref=e50]
+                - generic "来源图片 · IMAGE" [ref=e51]
+                - generic "图片输出 · IMAGE" [ref=e52]
+                - button "调整节点大小（方向键微调）" [ref=e53]
+            - generic [ref=e55]:
+              - generic "视频生成 - 副本（双击编辑名称）" [ref=e61]: 视频生成 - 副本
+              - generic [ref=e62]:
+                - generic [ref=e66]:
+                  - generic "生成视频"
+                  - generic:
+                    - button "播放视频"
+                    - generic: 0:00
+                    - generic:
+                      - generic:
+                        - slider "视频播放进度"
+                    - generic: /0:10
+                    - generic:
+                      - button "静音视频"
+                    - generic:
+                      - button "截取视频帧"
+                    - button "全屏视频"
+                - generic "图片、视频、音频、文本输入 · IMAGE / VIDEO / AUDIO / STRING" [ref=e67]
+                - generic "视频输出 · VIDEO" [ref=e68]
+                - button "调整节点大小（方向键微调）" [ref=e69]
+            - generic [ref=e71]:
+              - generic "寒风吹不散每天想见你的心（双击编辑名称）" [ref=e76]: 寒风吹不散每天想见你的心
+              - generic [ref=e77]:
+                - generic [ref=e81]:
+                  - generic "节点视频"
+                  - generic:
+                    - button "播放视频"
+                    - generic: 0:00
+                    - generic:
+                      - generic:
+                        - slider "视频播放进度"
+                    - generic: /0:08
+                    - generic:
+                      - button "静音视频"
+                    - generic:
+                      - button "截取视频帧"
+                    - button "全屏视频"
+                - generic "视频输出 · VIDEO" [ref=e82]
+                - button "调整节点大小（方向键微调）" [ref=e83]
+            - generic [ref=e85]:
+              - generic "寒风吹不散每天想见你的心 · 当前帧（双击编辑名称）" [ref=e91]: 寒风吹不散每天想见你的心 · 当前帧
+              - generic [ref=e92]:
+                - img "节点图片" [ref=e97]
+                - generic "来源图片 · IMAGE" [ref=e98]
+                - generic "图片输出 · IMAGE" [ref=e99]
+                - button "调整节点大小（方向键微调）" [ref=e100]
+            - generic [ref=e102]:
+              - generic "视频生成 - 副本 - 副本（双击编辑名称）" [ref=e108]: 视频生成 - 副本 - 副本
+              - generic [ref=e109]:
+                - generic [ref=e113]:
+                  - generic "生成视频"
+                  - generic:
+                    - button "播放视频"
+                    - generic: 0:00
+                    - generic:
+                      - generic:
+                        - slider "视频播放进度"
+                    - generic: /0:10
+                    - generic:
+                      - button "静音视频"
+                    - generic:
+                      - button "截取视频帧"
+                    - button "全屏视频"
+                - generic "图片、视频、音频、文本输入 · IMAGE / VIDEO / AUDIO / STRING" [ref=e114]
+                - generic "视频输出 · VIDEO" [ref=e115]
+                - button "调整节点大小（方向键微调）" [ref=e116]
+            - generic [ref=e118]:
+              - generic "视频生成 - 副本 - 副本 - 副本（双击编辑名称）" [ref=e124]: 视频生成 - 副本 - 副本 - 副本
+              - generic [ref=e125]:
+                - generic [ref=e129]:
+                  - generic "生成视频"
+                  - generic:
+                    - button "播放视频"
+                    - generic: 0:00
+                    - generic:
+                      - generic:
+                        - slider "视频播放进度"
+                    - generic: /0:10
+                    - generic:
+                      - button "静音视频"
+                    - generic:
+                      - button "截取视频帧"
+                    - button "全屏视频"
+                - generic "图片、视频、音频、文本输入 · IMAGE / VIDEO / AUDIO / STRING" [ref=e130]
+                - generic "视频输出 · VIDEO" [ref=e131]
+                - button "调整节点大小（方向键微调）" [ref=e132]
+            - generic [ref=e134]:
+              - generic "图片生成（双击编辑名称）" [ref=e140]: 图片生成
+              - generic [ref=e141]:
+                - img "生成图片" [ref=e146]
+                - generic "图片、文本输入 · IMAGE / STRING" [ref=e147]
+                - generic "图片输出 · IMAGE" [ref=e148]
+                - button "调整节点大小（方向键微调）" [ref=e149]
+            - generic [ref=e151]:
+              - generic "shipin1.mp4（双击编辑名称）" [ref=e156]: shipin1.mp4
+              - generic [ref=e157]:
+                - generic [ref=e161]:
+                  - generic "节点视频"
+                  - generic:
+                    - button "播放视频"
+                    - generic: 0:00
+                    - generic:
+                      - generic:
+                        - slider "视频播放进度"
+                    - generic: /0:23
+                    - generic:
+                      - button "静音视频"
+                    - generic:
+                      - button "截取视频帧"
+                    - button "全屏视频"
+                - generic "视频输出 · VIDEO" [ref=e162]
+                - button "调整节点大小（方向键微调）" [ref=e163]
+      - generic [ref=e169]:
+        - textbox "项目名称" [ref=e172]: 抖音起号
+        - separator [ref=e173]
+        - button "切换画布" [ref=e174] [cursor=pointer]:
+          - generic [ref=e175]: 画布1
+      - generic [ref=e182]:
+        - button "素材库" [ref=e183] [cursor=pointer]
+        - button "整理画布" [ref=e189] [cursor=pointer]
+        - button "显示或隐藏地图" [ref=e196] [cursor=pointer]
+        - button "网格吸附" [ref=e200] [cursor=pointer]
+        - button "显示或隐藏连线" [pressed] [ref=e204] [cursor=pointer]
+        - button "适应视图" [ref=e210] [cursor=pointer]
+        - button "缩放菜单" [ref=e219] [cursor=pointer]:
+          - generic [ref=e220]: 20%
+    - generic [ref=e224]:
+      - button "退出项目" [ref=e225] [cursor=pointer]
+      - button "设置" [ref=e231] [cursor=pointer]
+    - generic:
+      - radiogroup "切换面板" [ref=e237]:
+        - generic [ref=e238]:
+          - generic [ref=e239] [cursor=pointer]:
+            - radio "画布" [checked]
+            - generic [ref=e240]: 画布
+          - generic [ref=e247] [cursor=pointer]:
+            - radio "文档"
+            - generic [ref=e248]: 文档
+      - toolbar "画布工具" [ref=e256]:
+        - button "添加节点" [ref=e257] [cursor=pointer]
+        - button "切换抓手/移动工具" [ref=e260] [cursor=pointer]
+        - button "搜索节点" [ref=e264] [cursor=pointer]
+        - button "帮助" [ref=e270] [cursor=pointer]
+  - complementary "AI 对话" [ref=e275]:
+    - separator "从左侧调整对话宽度" [ref=e276]
+    - separator "从右侧调整对话宽度" [ref=e277]
+    - separator "从下方调整对话高度" [ref=e278]
+    - generic [ref=e279]:
+      - generic [ref=e280]:
+        - generic [ref=e281]: 去网上搜一下关于私房照，私房写真，等照片和视频，认真阅读一下
+        - generic [ref=e282]:
+          - button "新建对话" [ref=e283] [cursor=pointer]
+          - button "历史对话" [ref=e287] [cursor=pointer]
+          - button "节点工具控制" [ref=e292] [cursor=pointer]
+          - button "停靠到右侧" [ref=e298] [cursor=pointer]
+          - button "关闭对话" [ref=e302] [cursor=pointer]
+      - generic [ref=e307]:
+        - region "对话消息" [ref=e309]:
+          - generic [ref=e310]:
+            - generic [ref=e311]:
+              - generic [ref=e312]: toonflow:paste-node:45ca2aa0-d983-432e-9ead-5b4ffff8ae3b 阅读这个节点，生成提示词。 复刻这个视频的内容toonflow:paste-node:52846649-288d-4bb6-99a5-02d975248760
+              - generic:
+                - button "复制消息"
+                - button "编辑消息"
+                - button "从此消息创建分支"
+                - button "删除消息"
+            - generic [ref=e318]:
+              - generic [ref=e322]:
+                - generic [ref=e331] [cursor=pointer]:
+                  - generic [ref=e334]: skillOperator
+                  - generic [ref=e335]: 已完成
+                - generic [ref=e344] [cursor=pointer]:
+                  - generic [ref=e347]: getCanvasNodes
+                  - generic [ref=e348]: 调用失败
+                - generic [ref=e357] [cursor=pointer]:
+                  - generic [ref=e360]: findCanvasNodes
+                  - generic [ref=e361]: 已完成
+                - generic [ref=e370] [cursor=pointer]:
+                  - generic [ref=e373]: getCanvasNodes
+                  - generic [ref=e374]: 已完成
+                - generic [ref=e383] [cursor=pointer]:
+                  - generic [ref=e386]: ffprobe
+                  - generic [ref=e387]: 已完成
+                - generic [ref=e396] [cursor=pointer]:
+                  - generic [ref=e399]: ffmpeg
+                  - generic [ref=e400]: 已完成
+                - generic [ref=e409] [cursor=pointer]:
+                  - generic [ref=e412]: read
+                  - generic [ref=e413]: 已完成
+                - generic [ref=e414]: 思考
+                - paragraph [ref=e429]:
+                  - text: 参考视频实际是
+                  - strong [ref=e430]: 8 秒高机位手持自拍、一镜到底
+                  - text: ：人物看着镜头，轻微歪头、眨眼、浅笑，手机有小幅摆动，并不是前面的四镜穿搭展示。我已按每秒 4 帧查看画面，尚未试听声音；这次会按参考视频本身还原，不沿用之前的四镜结构。
+                - generic [ref=e432]:
+                  - generic [ref=e433]:
+                    - generic [ref=e437]: 确认复刻提示词的目标模型
+                    - generic [ref=e438]: 已回答
+                  - paragraph [ref=e440]: 已找到《寒风吹不散每天想见你的心》参考视频、对应当前帧和最新的视频生成副本；你粘贴的两个引用未能直接解析。本次只写入提示词、不启动生成。提示词准备使用哪个模型？
+                  - paragraph [ref=e441]: 目标模型：沿用现有 Muse Video
+                - generic [ref=e450] [cursor=pointer]:
+                  - generic [ref=e453]: 操作工具
+                  - generic [ref=e454]: 已完成
+                - generic [ref=e463] [cursor=pointer]:
+                  - generic [ref=e466]: getNodeTools
+                  - generic [ref=e467]: 已完成
+                - generic [ref=e468]: 思考
+                - generic [ref=e489] [cursor=pointer]:
+                  - generic [ref=e492]: read
+                  - generic [ref=e493]: 已完成
+                - generic [ref=e494]: 思考
+                - generic [ref=e515] [cursor=pointer]:
+                  - generic [ref=e518]: getCanvasEdges
+                  - generic [ref=e519]: 已完成
+                - button "聚焦节点：视频生成 - 副本 - 副本" [ref=e522] [cursor=pointer]:
+                  - generic [ref=e526]: 视频生成 - 副本 - 副本
+                - generic [ref=e535] [cursor=pointer]:
+                  - generic [ref=e538]: 操作工具
+                  - generic [ref=e539]: 已完成
+                - generic [ref=e541]:
+                  - paragraph [ref=e542]:
+                    - text: 已将复刻提示词写入最新的「视频生成 - 副本 - 副本」，沿用
+                    - strong [ref=e543]: Muse Video
+                    - text: ，未启动生成。
+                  - paragraph [ref=e544]:
+                    - text: 内容按参考视频改为：
+                    - strong [ref=e545]: 高机位手持自拍、一镜到底，轻微歪头、眨眼与浅笑
+                    - text: ，保留粉色吊带造型和原房间背景，移除了此前四镜穿搭方案。原片为 8 秒，节点仍为 10 秒，提示词已安排最后 2 秒自然停留；声音未试听，本版仅复现视觉内容。
+              - generic:
+                - button "复制消息"
+                - button "从此消息创建分支"
+                - button "删除消息"
+            - generic [ref=e546]:
+              - generic [ref=e547]: 加入些成人向，诱惑暗示，但不要过分，符合抖音规定
+              - generic:
+                - button "复制消息"
+                - button "编辑消息"
+                - button "从此消息创建分支"
+                - button "删除消息"
+            - generic [ref=e553]:
+              - generic [ref=e557]:
+                - generic [ref=e558]: 思考
+                - generic [ref=e579] [cursor=pointer]:
+                  - generic [ref=e582]: skillOperator
+                  - generic [ref=e583]: 已完成
+                - generic [ref=e584]: 思考
+                - generic [ref=e605] [cursor=pointer]:
+                  - generic [ref=e608]: getCanvasNodes
+                  - generic [ref=e609]: 已完成
+                - generic [ref=e610]: 思考
+                - paragraph [ref=e625]: 可以加一点克制的暧昧感，放在眼神停留、轻微侧头和浅笑里，不增加露肤、撩衣或身体局部特写。参考人物年龄未核实，我不会加入性化动作；这版按保守方向修改，但不能保证抖音审核通过。
+                - generic [ref=e634] [cursor=pointer]:
+                  - generic [ref=e637]: getNodeTools
+                  - generic [ref=e638]: 已完成
+                - button "聚焦节点：视频生成 - 副本 - 副本" [ref=e641] [cursor=pointer]:
+                  - generic [ref=e645]: 视频生成 - 副本 - 副本
+                - generic [ref=e654] [cursor=pointer]:
+                  - generic [ref=e657]: 操作工具
+                  - generic [ref=e658]: 已完成
+                - generic [ref=e660]:
+                  - paragraph [ref=e661]:
+                    - text: 已更新到最新的视频生成节点：用
+                    - strong [ref=e662]: 短暂垂眼后重新对视、轻微侧头、稍晚浮现的浅笑
+                    - text: 增加含蓄吸引力，不加入露肤变化、撩衣或身体局部特写。
+                  - paragraph [ref=e663]:
+                    - text: 完整提示词可在节点查看，未启动生成。此版采用保守表达，
+                    - strong [ref=e664]: 不保证抖音审核通过
+                    - text: ，仍需结合实际成片、配乐和发布文案判断。
+              - generic:
+                - button "复制消息"
+                - button "从此消息创建分支"
+                - button "删除消息"
+        - generic [ref=e665]:
+          - separator "调整输入框高度" [ref=e666]
+          - generic [ref=e668]:
+            - textbox "消息" [ref=e670]:
+              - paragraph [ref=e671]
+            - generic: 输入消息，长按语音输入，@ 提及节点输出或全局素材…
+          - generic [ref=e672]:
+            - button "模型与思考强度设置" [ref=e674] [cursor=pointer]:
+              - generic [ref=e675]: 选择模型
+            - button "添加附件" [ref=e680] [cursor=pointer]
+            - button "提及节点输出或素材" [ref=e685] [cursor=pointer]
+            - button "选择技能" [ref=e691] [cursor=pointer]
+            - button "长按输入框语音输入，也可点击开始" [ref=e696] [cursor=pointer]
+            - button "查看上下文用量，暂无数据" [ref=e701] [cursor=pointer]:
+              - progressbar [ref=e703]
+            - button "发送消息" [ref=e708] [cursor=pointer]

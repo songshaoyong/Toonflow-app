@@ -17,7 +17,7 @@ export function useNodeAsr() {
       if (!isBrowserAudioAsrSupported()) throw new DOMException("当前浏览器暂不支持音频转文本，可以换个浏览器再试。", "NotSupportedError");
       const content = await files.getWorkspaceFiles().read(path);
       signal.throwIfAborted();
-      if (!content.byteLength || content.byteLength > 100 * 1024 * 1024) throw new Error("音频不能为空且不能超过 100 MB");
+      if (!content.byteLength || content.byteLength > 1024 * 1024 * 1024) throw new Error("音频不能为空且不能超过 1 GB");
       const url = URL.createObjectURL(new Blob([content]));
       try {
         return await transcribeBrowserAudio(url, { ...options, signal });

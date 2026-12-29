@@ -162,6 +162,13 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     await client.post("/mkdir", { directory: getDirectory(), path });
   }
 
+  function readUrl(path: string) {
+    // 桌面端工作区可在任意目录，媒体元素无法携带鉴权头，继续走 Blob 读取。
+    if (actualPlatform.isDesktop) return undefined;
+    const directory = getDirectory();
+    return `/api/workspaces/files/read?directory=${encodeURIComponent(directory)}&path=${encodeURIComponent(path)}`;
+  }
+
   // ACT: 当前目录逐次读取；跨 await 或防抖的操作传入目录字符串，固定本次目标。
-  return { list, read, importImage, cloneProject, exportZip, acquireUrl, readText, readJson, readTextSnapshot, writeTextSnapshot, write, writeJson, rename, copy, reveal, remove, mkdir };
+  return { list, read, importImage, cloneProject, exportZip, acquireUrl, readUrl, readText, readJson, readTextSnapshot, writeTextSnapshot, write, writeJson, rename, copy, reveal, remove, mkdir };
 }
