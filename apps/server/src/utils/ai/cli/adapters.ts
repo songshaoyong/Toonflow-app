@@ -42,6 +42,12 @@ export type CliAdapter = {
    * 通用层另外按工具名对照桥实际收到的调用。
    */
   toonflowTool(update: SessionUpdate): string | undefined;
+  /**
+   * CLI 为发现或执行 MCP 工具而设的包装工具（如 CodeBuddy 的 ToolSearch、DeferExecuteTool）：
+   * 本身不接触文件与命令，只转发到 MCP 桥。通用层放行其 tool_call 与权限请求，不按外部工具结束进程，
+   * 也不要求它与桥收到的调用对上；实际执行的 MCP 调用仍走 toonflowTool 与桥对照。
+   */
+  benignTool?(update: SessionUpdate): boolean;
   /** 读取模型清单时启动所用的模型 ID；CLI 只有在会话已选定模型时才公布模型与推理强度配置项。 */
   catalogModel: string;
   /** CLI 模型配置项的选项值转成 Toonflow 的模型 ID（即 prepare 收到的写法），无法识别时返回 undefined。 */

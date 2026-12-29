@@ -25,7 +25,6 @@
       </div>
       <div class="providerActions">
         <slot name="actions" />
-        <el-button class="rechargeButton" plain :icon="IconCreditCard" @click="rechargeVisible = true">充值</el-button>
         <el-button class="viewButton" plain :icon="IconEye" @click="catalogVisible = true">查看</el-button>
       </div>
     </div>
@@ -57,21 +56,18 @@
       :token="toonflowAccountToken"
       :scope="scope" />
   </el-dialog>
-  <component :is="rechargeDialog" v-model="rechargeVisible" :token="toonflowAccountToken" />
 </template>
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref } from "vue";
-import { IconCircleCheck, IconCreditCard, IconExternalLink, IconEye } from "@tabler/icons-vue";
+import { IconCircleCheck, IconExternalLink, IconEye } from "@tabler/icons-vue";
 import logoUrl from "@toonflow/assets/logo.svg";
 import { toonflowAccountToken } from "@/stores/settings";
 import providerSwitch from "./providerSwitch.vue";
 
 const props = defineProps<{ scope: "text" | "media"; provider?: { id: string; models: unknown[]; loadError?: string } }>();
 const modelCatalog = defineAsyncComponent(() => import("./panels/account/modelCatalog.vue"));
-const rechargeDialog = defineAsyncComponent(() => import("./panels/account/rechargeDialog.vue"));
 const catalogVisible = ref(false);
-const rechargeVisible = ref(false);
 const providerLoaded = computed(() => !!toonflowAccountToken.value && !!props.provider && !props.provider.loadError);
 </script>
 

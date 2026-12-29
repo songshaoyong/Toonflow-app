@@ -1,7 +1,6 @@
 <template>
   <div class="home" :class="{ sidebarCollapsed }" :inert="creating || opening || workspaceStore.projectLoadingVisible">
     <bg class="pageBackground" :scrollTop="backgroundScrollTop" :paused="settingsVisible" />
-    <homeAdvertisementCarousel class="topPromotion" :advertisements="advertisements.banners" placement="banner" :mode="advertisements.bannerMode" :interval="advertisements.bannerInterval" @activate="activateAdvertisement" />
     <aside id="homeSidebar" class="homeSidebar" aria-label="首页侧栏">
       <div class="sidebarHeader">
         <div class="sidebarBrand">
@@ -14,6 +13,11 @@
         </button>
       </div>
       <nav class="sidebarNav" aria-label="首页导航">
+        <!-- 沙雕部署：即梦式左栏，第一项直达项目画布（原版无限画布+沙雕节点）。 -->
+        <button class="sidebarItem studioEntry" type="button" aria-label="进入画布" title="进入画布" @click="router.push('/workspace')">
+          <icon-layout-grid :size="18" aria-hidden="true" />
+          <span class="sidebarText">画布</span>
+        </button>
         <button v-for="section in homeSections" :key="section.id" class="sidebarItem" :class="{ active: activeSection === section.id }" type="button" :aria-current="activeSection === section.id ? 'page' : undefined" :aria-label="translate(section.label)" :title="translate(section.label)" @click="showSection(section.id)">
           <component :is="section.icon" :size="18" aria-hidden="true" />
           <span class="sidebarText">{{ translate(section.label) }}</span>
@@ -22,7 +26,7 @@
           <icon-library-photo :size="18" aria-hidden="true" />
           <span class="sidebarText">素材库</span>
         </button>
-        <button v-if="!publicWeb" class="sidebarItem" :class="{ active: activeSection === 'pluginMarket' }" type="button" :aria-current="activeSection === 'pluginMarket' ? 'page' : undefined" aria-label="插件市场" title="插件市场" @click="showSection('pluginMarket')">
+        <button v-if="false" class="sidebarItem" :class="{ active: activeSection === 'pluginMarket' }" type="button" :aria-current="activeSection === 'pluginMarket' ? 'page' : undefined" aria-label="插件市场" title="插件市场" @click="showSection('pluginMarket')">
           <icon-building-store :size="18" aria-hidden="true" />
           <span class="sidebarText">插件市场</span>
         </button>
@@ -44,7 +48,6 @@
         </template>
       </nav>
       <div class="sidebarFooter">
-        <homeAdvertisementCarousel class="sidebarPromotion" :advertisements="advertisements.sidebar" @activate="activateAdvertisement" />
         <homeAccount :collapsed="sidebarCollapsed" @openSettings="settingsVisible = true" @openAccount="settingsDialog?.openPanel('account')" @openUpdate="settingsDialog?.openPanel('about')" @openDeviceLink="mobileConnectVisible = true" />
       </div>
     </aside>
@@ -84,7 +87,7 @@ import { useSceneNode } from "./pages/trumanMap/sceneNode";
 import { useTenantFeature, useTenantItems } from "@/pages/multiTenant/tenantUi";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox, type ScrollbarInstance } from "element-plus";
-import { IconHome, IconCompass, IconFolder, IconPuzzle } from "@tabler/icons-vue";
+import { IconHome, IconCompass, IconFolder, IconPuzzle, IconLayoutGrid } from "@tabler/icons-vue";
 import { findNodeModel } from "@toonflow/nodes-scaffold/nodeAi";
 import type { HomeAdvertisement, HomeAdvertisements } from "@toonflow/contracts/channel";
 import { useWorkspaceStore, type Project } from "@/stores/workspace";
@@ -127,7 +130,8 @@ watch(tenantPage, (page, previous) => {
   if (previous && !page && activeSection.value === previous.key) showSection("home");
 });
 const tenantCommunity = useTenantFeature("home.community");
-const communityAvailable = computed(() => !publicWeb.value || tenantCommunity.value);
+// 沙雕部署：隐藏原版探索（社区）入口，左栏只留创作相关。
+const communityAvailable = computed(() => publicWeb.value && tenantCommunity.value);
 const scenePage = ref<InstanceType<typeof trumanMapPage>>();
 const sceneNode = useSceneNode(() => scenePage.value?.saveBeforeChange());
 const trumanAvailable = computed(() => !!sceneNode.value);
@@ -191,6 +195,8 @@ watch([creating, opening], ([creating, opening]) => {
   }
 }, { flush: "sync" });
 async function loadAdvertisements() {
+  // 沙雕部署：原版广告横幅/推广已去掉，不再拉取广告数据。
+  return;
   // ACT: 默认读取后台配置；开发环境显式指定预览模式时才使用临时预览。
   const preview = router.currentRoute.value.query.advertisementPreview;
   if (import.meta.env.DEV && typeof preview === "string" && ["text", "image", "web", "carousel", "stack"].includes(preview)) {

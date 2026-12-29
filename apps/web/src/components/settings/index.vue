@@ -111,7 +111,8 @@ const allSettingsPanels: SettingsPanel[] = [
 // 设置分类用独立的文案，不和登录框、表格里表示用户名的“账号”共用词条。
 const publicAccountPanel = { ...allSettingsPanels[0]!, get label() { return translate("我的账号"); } };
 const settingsPanels = computed(() => {
-  if (!publicWeb.value) return allSettingsPanels;
+  // 沙雕部署：去掉原版账号与余额/充值入口，模型走自有网关。
+  if (!publicWeb.value) return allSettingsPanels.filter(item => item.id !== "account");
   const panels = allSettingsPanels.filter(item => ["account", "general", "about"].includes(item.id))
     .map(item => item.id === "account" ? publicAccountPanel : item);
   for (const item of tenantPanels.value) {

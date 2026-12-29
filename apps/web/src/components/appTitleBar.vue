@@ -41,12 +41,7 @@
       </el-dropdown>
     </nav>
     <template #actions>
-      <el-popover v-if="!publicWeb" trigger="click" placement="bottom-end" title="微信扫码加群或洽谈商务合作" :width="236">
-        <template #reference>
-          <button type="button" class="actionButton">加入交流群</button>
-        </template>
-        <q-r-code :value="communityUrl" :size="208" type="svg" color="#000000" bgColor="#ffffff" borderless role="img" aria-label="Toonflow 微信交流群与商务合作二维码" />
-      </el-popover>
+      <!-- 沙雕部署：原版交流群推广入口已去掉。 -->
       <providerBalances />
       <button type="button" class="actionButton iconButton" aria-label="按键指南" title="按键指南" aria-haspopup="dialog" @click="guideVisible = true">
         <icon-keyboard :size="18" aria-hidden="true" />

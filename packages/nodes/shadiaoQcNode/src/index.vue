@@ -16,7 +16,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { ElButton, ElInput } from "element-plus";
-import { nodeSkeleton, useNode, useNodeInputs, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
+import { nodeSkeleton, nodeTools, useNode, useNodeInputs, z, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 
 defineOptions({
   inheritAttrs: false,
@@ -79,6 +79,31 @@ async function runBriefing() {
   } catch (e: any) { error.value = `桥服务未启动或参数有误：${e?.message ?? e}`; }
   busy.value = false;
 }
+
+function toolResult() {
+  if (error.value) throw new Error(error.value);
+  let result: unknown = outputs.value.result.value;
+  try { result = JSON.parse(outputs.value.result.value); } catch { /* 保留原文 */ }
+  return { summary: summary.value, lines: lines.value, result };
+}
+
+nodeTools.register({
+  name: "runQc",
+  description: "成片质检（shadiao qc）：传成片 mp4 路径 file，省略用默认成片；返回时长/响度/检查项",
+  parameters: z.strictObject({ file: z.string().optional() }),
+  async execute(args) {
+    if (args.file !== undefined) videoFile.value = args.file;
+    await runQc();
+    return toolResult();
+  },
+});
+nodeTools.register({
+  name: "pipelineStatus",
+  description: "查管线状态（shadiao briefing）",
+  parameters: z.strictObject({}),
+  async execute() { await runBriefing(); return toolResult(); },
+});
+
 </script>
 <style scoped>
 .panel { padding: 8px; min-width: 300px; }

@@ -14,7 +14,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { ElButton } from "element-plus";
-import { nodeSkeleton, useNode, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
+import { nodeSkeleton, nodeTools, useNode, z, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 
 defineOptions({
   inheritAttrs: false,
@@ -50,6 +50,26 @@ async function call(path: string, label: string) {
 }
 const runBriefing = () => call("/briefing", "briefing");
 const runQc = () => call("/qc", "qc");
+
+function toolResult() {
+  if (error.value) throw new Error(error.value);
+  let result: unknown = outputs.value.result.value;
+  try { result = JSON.parse(outputs.value.result.value); } catch { /* 保留原文 */ }
+  return { summary: summary.value, result };
+}
+nodeTools.register({
+  name: "pipelineStatus",
+  description: "查渲染管线状态（shadiao briefing：库规模与规则）",
+  parameters: z.strictObject({}),
+  async execute() { await runBriefing(); return toolResult(); },
+});
+nodeTools.register({
+  name: "runQc",
+  description: "对默认成片跑 QC（时长/响度/检查项）",
+  parameters: z.strictObject({}),
+  async execute() { await runQc(); return toolResult(); },
+});
+
 </script>
 <style scoped>
 .panel { padding: 8px; min-width: 300px; }

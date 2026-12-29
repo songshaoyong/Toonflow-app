@@ -20,6 +20,8 @@
               <div class="composerTools">
                 <el-button class="attachmentButton" text circle :icon="IconPaperclip" :disabled="disabled" aria-label="添加附件" title="添加附件" @click="attachmentInput?.click()" />
                 <workspacePicker v-if="!publicWeb" ref="promptWorkspacePicker" v-model="workspaceDirectory" :disabled="disabled" />
+                <!-- 路线选择：沙雕动画 / AI短剧 / 自动（agent 按段判断，默认），随提交传给 agent。 -->
+                <el-segmented v-model="route" class="routeSelect" :options="routeOptions" :disabled="disabled" ariaLabel="制作路线" />
               </div>
               <div class="sendActions">
                 <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" class="modelSelect" :disabled="disabled" />
@@ -47,7 +49,8 @@
         <projectCard v-for="project in recentProjects" :key="project.directory" :project="project" :disabled="disabled" manageable @select="emit('open', project)" />
       </div>
     </section>
-    <section v-if="exploreProjects.length" class="previewSection" aria-labelledby="homeExploreTitle">
+    <!-- 沙雕部署：原版探索（社区）区已去掉。 -->
+    <section v-if="false" class="previewSection" aria-labelledby="homeExploreTitle">
       <div class="sectionHeader">
         <h2 id="homeExploreTitle">探索</h2>
         <button class="moreButton" type="button" @click="emit('showSection', 'explore')">更多<icon-chevron-right :size="16" aria-hidden="true" /></button>
@@ -88,7 +91,7 @@ import exploreDetail from "../explore/exploreDetail.vue";
 const props = defineProps<{ disabled: boolean; loading: boolean }>();
 const emit = defineEmits<{
   // 新建项目卡片不传请求，由外壳选择文件夹新建或打开。
-  create: [request?: { directory: string; prompt: string; attachments: AgentAttachment[]; model: string; reasoningEffort: string }];
+  create: [request?: { directory: string; prompt: string; attachments: AgentAttachment[]; model: string; reasoningEffort: string; route: string }];
   open: [project: Project];
   showSection: [section: string];
 }>();
@@ -106,6 +109,13 @@ const workspaceDirectory = ref(workspaceStore.project?.directory ?? "");
 // 多租户下不选工作目录：发送时由外壳在服务端新建一个项目。
 const hasWorkspace = computed(() => publicWeb.value || !!workspaceDirectory.value);
 const selectedModel = ref("");
+// 制作路线：auto=agent 按段判断沙雕/AI（默认），shadiao=全程沙雕动画，ai=全程 AI 短剧。
+const route = ref("auto");
+const routeOptions = [
+  { label: "自动", value: "auto" },
+  { label: "沙雕动画", value: "shadiao" },
+  { label: "AI短剧", value: "ai" },
+];
 const needsModel = computed(() => publicWeb.value && !findNodeModel(modelChoices.value, selectedModel.value));
 const reasoningEffort = ref("");
 const prompt = ref("");
@@ -136,6 +146,15 @@ onActivated(() => { shown.value = true; });
 onDeactivated(() => { shown.value = false; });
 
 onMounted(() => {
+  // 沙雕部署：服务端预设默认工作目录，打开首页即已选好，可直接输入剧情开始，
+  // 不需要本机文件夹选择器（容器里也弹不出来）。失败时保持未选，用户仍可点工作目录走服务端浏览。
+  if (!publicWeb.value) {
+    // 始终预选服务端空目录：当前项目目录非空，拿它提交会被「文件夹不为空」拦下。
+    const initialDirectory = workspaceDirectory.value;
+    void http<{ directory: string }>({ method: "POST", url: "/api/workspaces/default", signal: pageLifetime.signal })
+      .then(result => { if (workspaceDirectory.value === initialDirectory) workspaceDirectory.value = result.directory; })
+      .catch(() => {});
+  }
   watch(() => !publicWeb.value || tenantCommunity.value, (available, _, onCleanup) => {
     exploreProjects.value = [];
     selectedProjectId.value = "";
@@ -205,7 +224,11 @@ async function loadExploreProjects(signal: AbortSignal) {
 
 function submit() {
   if (!canSend.value) return;
-  emit("create", { directory: workspaceDirectory.value, prompt: prompt.value, attachments: [...promptAttachments.value], model: selectedModel.value, reasoningEffort: reasoningEffort.value });
+  // 路线随剧情一起交给 agent：沙雕/AI 全程走该路线，自动则由 agent 按段判断。
+  const routeText = route.value === "shadiao" ? "【制作路线：沙雕动画】全程走沙雕路线（找素材+角色包+编辑器渲染），不要用 AI 生成视频。\n"
+    : route.value === "ai" ? "【制作路线：AI短剧】全程走 AI 路线（即梦式：资产三视图/场景/道具先行，再分镜生成），不要用沙雕素材路线。\n"
+    : "【制作路线：自动】由你按段判断走沙雕动画还是 AI 短剧路线。\n";
+  emit("create", { directory: workspaceDirectory.value, prompt: routeText + prompt.value, attachments: [...promptAttachments.value], model: selectedModel.value, reasoningEffort: reasoningEffort.value, route: route.value });
 }
 
 async function pasteAttachments(event: ClipboardEvent) {
@@ -431,6 +454,12 @@ async function restoreAttachment(index: number) {
                 background: var(--el-color-primary-light-9);
                 color: var(--el-color-primary);
               }
+            }
+
+            .routeSelect {
+              flex-shrink: 0;
+              height: 36px;
+              --el-segmented-bg-color: var(--el-fill-color-light);
             }
 
             :deep(.workspaceButton) {

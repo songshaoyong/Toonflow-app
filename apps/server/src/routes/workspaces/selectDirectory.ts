@@ -11,7 +11,10 @@ const runFile = promisify(execFile);
 
 export default router.post("/", async (req, res) => {
   // 使用云端文件存储时工作目录在存储里，不弹本机的文件夹选择框，由页面在应用里浏览。
-  const native = getRuntimePlatform().nativeDevelopment && u.workspace.isLocalHostRequest(req) && !u.storage.cloudStorageRoot();
+  // 沙雕部署跑在 Linux 容器里，没有本机文件夹选择器：返回 native=false，页面改走服务端目录浏览，
+  // 不要去跑 powershell/osascript 然后报「无法打开本机文件夹选择器」。
+  const native = getRuntimePlatform().nativeDevelopment && u.workspace.isLocalHostRequest(req) && !u.storage.cloudStorageRoot()
+    && (process.platform === "win32" || process.platform === "darwin");
   res.set("Cache-Control", "no-store");
   if (!native) return res.json(success({ native: false, directory: null }));
 

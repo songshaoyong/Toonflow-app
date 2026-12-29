@@ -10,7 +10,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, watch } from "vue";
+import { computed, nextTick, onMounted, watch } from "vue";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import axios from "axios";
 import { ElMessage } from "element-plus";
@@ -73,6 +73,15 @@ watch(() => publicWeb.value && workspaceStore.openedProjects.filter(item => item
   void refresh();
   onCleanup(() => { lifetime.abort(); window.clearInterval(timer); });
 }, { immediate: true });
+// 沙雕部署默认项目：首次打开（无当前项目）直接打开带沙雕节点的虾仁项目画布，
+ // 不让用户先在原版首页找入口。最近项目优先，默认目录兜底，失败才回首页选项目。
+const defaultProjectDirectory = "/home/hatch/workspace/toonflow-data/workspaces/xiaren-feixu";
+onMounted(async () => {
+  if (publicWeb.value || workspaceStore.project) return;
+  const target = workspaceStore.recentProjects[0]?.directory || defaultProjectDirectory;
+  try { await workspaceStore.openProject(target); }
+  catch { await router.replace("/home"); }
+});
 // 只有显示中的项目驱动加载遮罩，离开工作区时收起。
 watch(visible, value => { if (!value) workspaceStore.projectLoading = false; });
 // 离开工作区前逐个保存打开的项目。守卫只登记在宿主上：在首页时新建的项目页面若自己登记，会挂到首页的路由记录上且不再移除。

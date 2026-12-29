@@ -287,7 +287,8 @@ async function startProcess(adapter: CliAdapter, key: string, model: string, for
         if (message.method === "session/update") {
           const update = message.params?.update ?? {};
           // CLI 自带工具可能不经权限请求就执行；一旦出现 Toonflow 以外的工具调用就立即结束整个进程，不让后续步骤继续。
-          if (update.sessionUpdate === "tool_call" && adapter.toonflowTool(update) === undefined) {
+          // MCP 包装工具（benignTool）只转发到桥，放行；实际执行的调用仍在下面与桥对照。
+          if (update.sessionUpdate === "tool_call" && adapter.toonflowTool(update) === undefined && !adapter.benignTool?.(update)) {
             stop(foreignTool(update.title ?? ""));
             return;
           }
@@ -461,7 +462,7 @@ export function streamCli(model: Model<Api>, context: Context, options?: SimpleS
       owner.updates.set(sessionId, update => {
         // 适配器只凭 CLI 的报告认定 Toonflow 工具；每个执行完成的调用都要按工具名对上一次 MCP 桥实际收到的调用，
         // 对不上说明有别的工具冒用了名字，立即结束进程。
-        if (update.sessionUpdate === "tool_call" && update.toolCallId) announcedTools.set(update.toolCallId, owner.adapter.toonflowTool(update) ?? "");
+        if (update.sessionUpdate === "tool_call" && update.toolCallId && !owner.adapter.benignTool?.(update)) announcedTools.set(update.toolCallId, owner.adapter.toonflowTool(update) ?? "");
         if (update.sessionUpdate === "tool_call_update" && update.status === "completed" && announcedTools.has(update.toolCallId ?? "")) {
           const name = announcedTools.get(update.toolCallId!)!;
           announcedTools.delete(update.toolCallId!);

@@ -37,7 +37,7 @@ export function getMcpSettings() {
 }
 
 function allowedHost(req: Request) {
-  return isEnabled() || isMobileLinkRequest(req) || !getRuntimePlatform().requiresLocalHost || ["localhost", "127.0.0.1", "[::1]"].includes(req.hostname);
+  return isEnabled() || isMobileLinkRequest(req) || !getRuntimePlatform().requiresLocalHost || getRuntimePlatform().allowedHosts.includes(req.hostname);
 }
 
 export function getAppOrigin(req: Request) {

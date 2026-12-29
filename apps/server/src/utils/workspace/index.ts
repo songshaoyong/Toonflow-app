@@ -15,8 +15,10 @@ export function isLocalHostRequest(req: Request) {
   // 多租户模式下所有人都经网址访问，没有本机特权请求。
   if (isEnabled() || isMobileLinkRequest(req)) return false;
   const localAddress = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "") && req.get("x-toonflow-local-client") !== "0";
-  const localHost = ["localhost", "127.0.0.1", "[::1]"].includes(req.hostname);
-  return localAddress && localHost;
+  const { allowedHosts, trustedHosts } = getRuntimePlatform();
+  // 运维显式配置的 LAN/Tailscale Host 视为本机页面：经 portproxy 转发后源地址不再是回环，
+  // 只认回环会让画布能开但管理类接口全被拒。未配置时行为与原来一致。
+  return (localAddress || trustedHosts.includes(req.hostname)) && allowedHosts.includes(req.hostname);
 }
 
 // 单机模式在应用里浏览的工作区根目录：本机磁盘时在数据目录下，使用云端文件存储时在存储里。多租户不浏览文件夹，改为从项目登记中选择项目。

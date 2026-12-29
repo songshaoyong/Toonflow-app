@@ -19,7 +19,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { ElButton, ElInput, ElOption, ElSelect } from "element-plus";
-import { nodeSkeleton, useNode, useNodeInputs, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
+import { nodeSkeleton, nodeTools, useNode, useNodeInputs, z, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 
 defineOptions({
   inheritAttrs: false,
@@ -75,6 +75,29 @@ async function findAssets() {
   } catch (e: any) { error.value = `桥服务未启动或参数有误：${e?.message ?? e}`; }
   busy.value = false;
 }
+
+function toolResult() {
+  if (error.value) throw new Error(error.value);
+  let result: unknown = outputs.value.result.value;
+  try { result = JSON.parse(outputs.value.result.value); } catch { /* 保留原文 */ }
+  return { summary: summary.value, lines: lines.value, result };
+}
+
+nodeTools.register({
+  name: "findAssets",
+  description: "多关键词找素材替代生图（经桥 /find 查自有素材库）：命中返回库内包，缺口返回 missing 与语雀下载清单 downloadList，停靠确认不擅自生图",
+  parameters: z.strictObject({
+    queries: z.array(z.string().min(1)).min(1),
+    category: z.enum(["", "人物", "场景", "表情", "动作", "特效", "道具", "角色包"]).optional(),
+  }),
+  async execute(args) {
+    queriesText.value = args.queries.join("，");
+    if (args.category !== undefined) category.value = args.category;
+    await findAssets();
+    return toolResult();
+  },
+});
+
 </script>
 <style scoped>
 .panel { padding: 8px; min-width: 300px; }

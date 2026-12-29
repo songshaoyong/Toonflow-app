@@ -22,7 +22,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { ElButton, ElCheckbox, ElInput, ElOption, ElSelect } from "element-plus";
-import { nodeSkeleton, useNode, useNodeInputs, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
+import { nodeSkeleton, nodeTools, useNode, useNodeInputs, z, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 
 defineOptions({
   inheritAttrs: false,
@@ -76,6 +76,39 @@ async function runVoice() {
   } catch (e: any) { error.value = `桥服务未启动或参数有误：${e?.message ?? e}`; }
   busy.value = false;
 }
+
+function toolResult() {
+  if (error.value) throw new Error(error.value);
+  let result: unknown = outputs.value.result.value;
+  try { result = JSON.parse(outputs.value.result.value); } catch { /* 保留原文 */ }
+  return { summary: summary.value, lines: lines.value, result };
+}
+
+nodeTools.register({
+  name: "voiceGuide",
+  description: "配音阶段说明（不真配音）：传台词表 JSON 路径 file 与班底 cast",
+  parameters: z.strictObject({ file: z.string().optional(), cast: z.enum(["daming", "xiuxian"]).optional() }),
+  async execute(args) {
+    if (args.file !== undefined) linesFile.value = args.file;
+    if (args.cast) cast.value = args.cast;
+    confirmed.value = false;
+    await runVoice();
+    return toolResult();
+  },
+});
+nodeTools.register({
+  name: "runVoice",
+  description: "真配音：逐句配音+口型轨。confirm 必须为 true 才执行；file 为台词表 JSON 路径",
+  parameters: z.strictObject({ file: z.string().min(1), cast: z.enum(["daming", "xiuxian"]).optional(), confirm: z.literal(true) }),
+  async execute(args) {
+    linesFile.value = args.file;
+    if (args.cast) cast.value = args.cast;
+    confirmed.value = true;
+    await runVoice();
+    return toolResult();
+  },
+});
+
 </script>
 <style scoped>
 .panel { padding: 8px; min-width: 300px; }

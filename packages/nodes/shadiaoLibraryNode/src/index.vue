@@ -14,7 +14,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { ElButton, ElInput } from "element-plus";
-import { nodeSkeleton, useNode, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
+import { nodeSkeleton, nodeTools, useNode, z, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 
 defineOptions({
   inheritAttrs: false,
@@ -52,6 +52,24 @@ async function search() {
   } catch (e: any) { error.value = `桥服务未启动：${e?.message ?? e}`; }
   loading.value = false;
 }
+
+function toolResult() {
+  if (error.value) throw new Error(error.value);
+  let result: unknown = outputs.value.result.value;
+  try { result = JSON.parse(outputs.value.result.value); } catch { /* 保留原文 */ }
+  return { summary: summary.value, hits: hits.value, result };
+}
+nodeTools.register({
+  name: "searchLibrary",
+  description: "按关键词查自有素材库（经桥 /search），返回命中包清单",
+  parameters: z.strictObject({ keyword: z.string().min(1) }),
+  async execute(args) {
+    keyword.value = args.keyword;
+    await search();
+    return toolResult();
+  },
+});
+
 </script>
 <style scoped>
 .panel { padding: 8px; min-width: 280px; }

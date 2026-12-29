@@ -7,11 +7,12 @@ const router = createRouter({
   routes: [
     {
       path: "/",
-      redirect: () => publicWeb.value ? "/home" : "/hello",
+      // 沙雕部署：打开地址直接进原版画布工作区，不落原版首页。
+      redirect: () => publicWeb.value ? "/home" : "/workspace",
     },
     {
       path: "/hello",
-      beforeEnter: async () => publicWeb.value || await useHelloStore().load() ? { path: "/home", replace: true } : true,
+      beforeEnter: async () => publicWeb.value || await useHelloStore().load() ? { path: publicWeb.value ? "/home" : "/workspace", replace: true } : true,
       component: () => import("@/pages/hello/index.vue"),
     },
     {
