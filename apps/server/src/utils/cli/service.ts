@@ -352,17 +352,27 @@ export class CliService {
     return { canvas: canvasId, settings: current, budgets: state.budgets, usage: state.usage };
   }
 
-  suggestKey(node: CanvasNode): string | null {
+  suggestKey(node: CanvasNode, canvasName = "", videoIndex = 0): string | null {
     const label = nodeLabel(node).trim();
+    const episodeMatch = /第(\d+)集/.exec(canvasName) ?? /第(\d+)集/.exec(label);
+    const episode = episodeMatch ? `E${String(Number(episodeMatch[1])).padStart(2, "0")}` : "";
+    const reference = /^引用-(角色|场景|道具|生物)-(.+?)(?:-(三视图|冻僵状态|常态|基准图))?$/.exec(label);
+    if (reference && episode) {
+      const variant = reference[3] === "冻僵状态" ? "冻僵" : reference[3] ? "常态" : "默认";
+      return `${episode}/ref-${reference[2]}.${variant}`;
+    }
     const role = /^角色-(.+?)(?:-(三视图|冻僵状态|常态|基础形象))?$/.exec(label);
     if (role) return `cast/${role[1]}.${role[2] === "冻僵状态" ? "冻僵" : "常态"}`;
-    const scene = /^场景-(.+)$/.exec(label);
+    const scene = /^场景-(.+?)(?:-(基准图|常态))?$/.exec(label);
     if (scene) return `scene/${scene[1]}.默认`;
     const prop = /^(?:道具|生物)-(.+)$/.exec(label);
     if (prop) return `prop/${prop[1]}.常态`;
-    const shot = /^第(\d+)集.*?镜(\d+)/.exec(label) ?? /^E(\d+)[\/\- ]?S(\d+)/i.exec(label);
+    const shot = /^E(\d+)[\/\- ]?S(\d+)/i.exec(label);
     if (shot) return `E${String(Number(shot[1])).padStart(2, "0")}/S${String(Number(shot[2])).padStart(2, "0")}`;
-    if (node.type === "remote-videoGenerationNode") return null;
+    if (node.type === "remote-videoGenerationNode" && episode && videoIndex > 0) {
+      return `${episode}/S${String(videoIndex).padStart(2, "0")}`;
+    }
+    if (node.type === "remote-textNode" && episode && /剧本|分镜/.test(label)) return `story/${episode}-${label}`;
     return null;
   }
 
@@ -370,8 +380,12 @@ export class CliService {
     const refs = await this.listCanvasRefs();
     const taken = new Set(this.allNodes(refs).map(item => item.key).filter(Boolean));
     const plan: { canvas: string; id: string; label: string; key: string | null; conflict?: boolean }[] = [];
+    const videoCounters = new Map<string, number>();
     for (const item of this.allNodes(refs).filter(entry => !entry.key)) {
-      let key = this.suggestKey(item.node);
+      const videoIndex = item.node.type === "remote-videoGenerationNode"
+        ? (videoCounters.set(item.canvas.id, (videoCounters.get(item.canvas.id) ?? 0) + 1), videoCounters.get(item.canvas.id)!)
+        : 0;
+      let key = this.suggestKey(item.node, item.canvas.name, videoIndex);
       let conflict = false;
       if (key && taken.has(key)) { conflict = true; key = null; }
       if (key) taken.add(key);
