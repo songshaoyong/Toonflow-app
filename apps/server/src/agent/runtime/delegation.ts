@@ -5,6 +5,7 @@ import { createAgentConversation, getToolResultText, registerAgentRun, trackAgen
 import { addUsage, emptyUsage, type SubAgentResult } from "@/agent/runtime/subAgent";
 import { createCanvasContext } from "@/agent/bridge/canvas";
 import { createQuestionContext } from "@/agent/bridge/question";
+import { isHeadlessCanvasContext } from "@/utils/canvas/headless";
 import { translateMessage } from "@/lib/i18n";
 import { errorFromCause } from "@/lib/responseFormat";
 import type { ThinkingLevel } from "@/lib/modelReasoning";
@@ -36,7 +37,8 @@ export async function runDelegatedAgent(run: typeof import("./index").run, optio
       if (event.type === "agentMessage" && event.id === message?.id) options.onReady?.();
       if (event.type === "tool" && event.tool.status === "running") onProgress?.(`正在调用 ${event.tool.name}`);
     };
-    const bridge = canvas ? createCanvasContext(cwd, canvas, send, reason => {
+    const headless = isHeadlessCanvasContext(canvas);
+    const bridge = canvas && !headless ? createCanvasContext(cwd, canvas, send, reason => {
       controller.abort(reason);
       options.onCanvasCancel?.(reason);
     }) : undefined;
@@ -44,7 +46,7 @@ export async function runDelegatedAgent(run: typeof import("./index").run, optio
     const result: SubAgentResult = { name, file: child.file, status: "running", result: "准备执行" };
     try {
       await run({ prompt: task, cwd, runId, sessionFile: child.file, providerId, modelId, thinkingLevel, scheduled: options.background ? "delegated" : undefined,
-        canvas: bridge?.context, question: questions?.context, signal: childSignal, onCancel: () => controller.abort(), onCanvasCancel: options.onCanvasCancel }, send, message ? { ...message, startsTurn: true } : undefined, snapshot => { entries = snapshot; });
+        canvas: headless ? canvas : bridge?.context, question: questions?.context, signal: childSignal, onCancel: () => controller.abort(), onCanvasCancel: options.onCanvasCancel }, send, message ? { ...message, startsTurn: true } : undefined, snapshot => { entries = snapshot; });
       result.status = childSignal.aborted ? "cancelled" : "completed";
     } catch (error) {
       result.status = childSignal.aborted ? "cancelled" : (error as { code?: string })?.code === "AGENT_LENGTH" ? "limited" : "error";

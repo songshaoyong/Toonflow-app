@@ -9,6 +9,7 @@ import { errorFromCause } from "@/lib/responseFormat";
 import { thinkingLevels } from "@/lib/modelReasoning";
 import { getAgentModelConfiguration } from "@/agent/runtime/model";
 import { timeZoneSchema } from "@/agent/runtime/schedule";
+import { createHeadlessCanvasContext, isHeadlessCanvasEnabled, promptRequestsCanvas } from "@/utils/canvas/headless";
 
 const inputSchema = z.object({
   prompt: z.string().trim(), directory: z.string().min(1),
@@ -35,10 +36,14 @@ const inputSchema = z.object({
       parameters: z.record(z.string(), z.json()).refine(value => value.type === "object", "函数参数必须是 object JSON Schema"),
     })).max(1000),
   }).optional(),
+  budget: z.strictObject({
+    maxCalls: z.number().int().min(1).max(100000).optional(),
+    maxCredits: z.number().positive().optional(),
+  }).optional(),
 });
 
 export default Router().post("/", validateFields(inputSchema.shape), async (req, res) => {
-  const { directory, canvas, runId = crypto.randomUUID(), ...options } = inputSchema.parse(req.body);
+  const { directory, canvas, budget, runId = crypto.randomUUID(), ...options } = inputSchema.parse(req.body);
   if (options.operation === "compact" && (!options.sessionFile || options.prompt.trim().length > 8000 || options.resendFrom || options.streamingBehavior ||
     options.expectedRunId || options.goalStart || options.attachments?.length || options.mentions?.length || canvas)) {
     throw Object.assign(new Error("请在空闲的主对话中单独压缩上下文"), { status: 400 });
@@ -51,12 +56,13 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   }
   const controller = new AbortController();
   let bridge: ReturnType<typeof u.canvas.createCanvasContext> | undefined;
+  let headless: Awaited<ReturnType<typeof createHeadlessCanvasContext>> | undefined;
   let questions: ReturnType<typeof u.question.createQuestionContext> | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   let send: ((event: AgentEvent) => void) | undefined;
   let unregister = () => {};
   const finished = Promise.withResolvers<void>();
-  const close = () => { clearInterval(heartbeat); bridge?.dispose(); questions?.dispose(); controller.abort(); };
+  const close = () => { clearInterval(heartbeat); bridge?.dispose(); headless?.dispose(); questions?.dispose(); controller.abort(); };
   const stop = () => { controller.abort(new DOMException("已停止生成", "AbortError")); close(); };
   res.once("close", close);
   req.once("aborted", close);
@@ -72,6 +78,16 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
     // 对话可以写文件：多租户下项目空间已满时不再开始新的一轮。
     await u.workspace.assertStorageAvailable(req);
     if (options.operation !== "compact") await getAgentModelConfiguration(options.providerId, options.modelId, options.thinkingLevel);
+    // 无浏览器桥时由服务端无头画布执行器直接读写画布 JSON；停用时画布任务直接报错，不静默降级为没有画布工具。
+    if (!canvas) {
+      if (!isHeadlessCanvasEnabled()) {
+        if (promptRequestsCanvas(options.prompt)) {
+          throw Object.assign(new Error("当前没有可用的画布执行器：请打开画布页面，或启用服务端无头画布执行器（环境变量 TOONFLOW_CANVAS_HEADLESS）"), { status: 400 });
+        }
+      } else {
+        headless = await createHeadlessCanvasContext(cwd, { budget });
+      }
+    }
     res.set({ "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" });
     res.flushHeaders();
     send = (event: AgentEvent) => {
@@ -85,7 +101,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
     heartbeat = setInterval(() => {
       if (!res.destroyed && !res.writableEnded && !res.writableNeedDrain) res.write("\n");
     }, 20000);
-    await u.agent.run({ ...options, runId, cwd, canvas: bridge?.context, question: questions.context, signal: controller.signal, onCancel: stop }, send);
+    await u.agent.run({ ...options, runId, cwd, canvas: bridge?.context ?? headless?.context, question: questions.context, signal: controller.signal, onCancel: stop }, send);
     send({ type: "done" });
   } catch (error) {
     if (!res.headersSent) throw error;
@@ -97,6 +113,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
     req.off("aborted", close);
     req.socket.off("close", close);
     bridge?.dispose();
+    headless?.dispose();
     questions?.dispose();
     unregister();
     finished.resolve();

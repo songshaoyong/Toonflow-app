@@ -7,7 +7,7 @@ import u from "@/utils";
 import { translateMessage, validationOptions } from "@/lib/i18n";
 
 export default Router().post("/", validateFields({
-  directory: z.string().min(1).max(4096), mediaType: z.enum(["image", "video", "audio"]), taskId: z.uuid().optional(),
+  directory: z.string().min(1).max(4096), mediaType: z.enum(["image", "video", "audio"]), taskId: z.uuid(),
   nodeId: z.string().min(1).max(256).optional(), canvasPath: z.string().min(1).max(4096).optional(),
 }), async (req, res) => {
   const { directory, mediaType, taskId, nodeId, canvasPath, ...request } = req.body;

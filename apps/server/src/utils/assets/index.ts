@@ -47,18 +47,18 @@ export async function openAssetRemote(remote: AssetRemote) {
 
 // 远端文件夹以名称挂在素材库根目录下：首段与之同名的路径落到远端目录，其余仍在本地素材目录。
 // ACT: 远端会遮住之后在本地根目录外部创建的同名文件夹；需要并存时再改为保留前缀的路径方案。
-export async function resolveAssetPath(path: string) {
+export async function resolveAssetPath(path: string, allowMissingParents = false) {
   const [name, ...rest] = path.split(/[\\/]/).filter(part => part && part !== ".");
   const remote = listAssetRemotes().find(item => item.name === name);
   const root = remote ? await openAssetRemote(remote) : await getAssetsDirectory();
-  const resolved = await resolveWorkspacePath(root, remote ? rest.join("/") || "." : path);
+  const resolved = await resolveWorkspacePath(root, remote ? rest.join("/") || "." : path, allowMissingParents && !remote);
   const offset = relative(resolved.directory, resolved.path).split(sep).join("/");
   if (!remote && offset.toLowerCase() === assetMarksFile.toLowerCase()) throw Object.assign(new Error("素材标记文件不能作为素材读写"), { status: 400 });
   return { ...resolved, remote, assetPath: remote ? [remote.name, offset].filter(Boolean).join("/") : offset };
 }
 
-async function resolveAssetTarget(path: string) {
-  const resolved = await resolveAssetPath(path);
+async function resolveAssetTarget(path: string, allowMissingParents = false) {
+  const resolved = await resolveAssetPath(path, allowMissingParents);
   if (resolved.remote && resolved.directory === resolved.path) throw Object.assign(new Error("远端文件夹本身不能修改，也不能被同名素材占用"), { status: 400 });
   protectWorkspaceRoot(resolved.directory, resolved.path);
   return resolved;
@@ -163,13 +163,15 @@ export async function readAssetFile(path: string, signal?: AbortSignal) {
 
 export async function writeAssetFile(path: string, content: string | Uint8Array, revision?: string) {
   if (Buffer.byteLength(content) > maxAssetBytes) throw new Error("素材文件不能超过 100 MB");
-  const target = await resolveAssetTarget(path);
+  // ACT: 允许写入不存在的嵌套目录（如 项目/分类/图片.png），创建前在原目录内递归建好上级文件夹。
+  const target = await resolveAssetTarget(path, true);
   const release = lockWorkspaceFiles([target.path]);
   try {
     if (revision !== undefined) {
       const current = createHash("sha256").update(await readAssetContents(target.path)).digest("hex");
       if (current !== revision) throw Object.assign(new Error("素材已被修改，请重新读取后再更新"), { status: 409, code: "ESTALE" });
     }
+    await mkdir(dirname(target.path), { recursive: true });
     await writeWorkspaceFile(target.path, content, revision === undefined);
     notifyAssetChange();
     return { path: target.assetPath, revision: createHash("sha256").update(content).digest("hex") };
