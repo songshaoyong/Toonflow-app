@@ -1,6 +1,8 @@
 import { appendFile, mkdir, readdir, readFile, stat, writeAtomic } from "@toonflow/file";
 import { createHash, randomUUID } from "node:crypto";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
+import { copyFile } from "node:fs/promises";
+import { getAssetsDirectory, resolveAssetPath } from "@/utils/assets";
 import { lockWorkspaceFiles, resolveWorkspacePath } from "@/utils/workspace/files";
 import { getMediaPrice, listMediaModels } from "@/utils/media/generation";
 import { createHeadlessCanvasContext, isHeadlessCanvasEnabled } from "@/utils/canvas/headless";
@@ -1246,6 +1248,124 @@ export class CliService {
     }
   }
 
+  async commandNodeToolList(args: Args) {
+    const refs = await this.listCanvasRefs();
+    const [item] = this.selectNodes(refs, keySelectors(args));
+    const headless = await createHeadlessCanvasContext(this.cwd, {});
+    try {
+      const result = await headless.context.call({
+        name: "getNodeTools",
+        args: { canvasId: item!.canvas.id, nodeIds: [item!.node.id], limit: 50 },
+      }) as any;
+      return { key: item!.key, canvas: item!.canvas.name, tools: result?.nodeTools ?? [] };
+    } finally {
+      headless.dispose();
+    }
+  }
+
+  async commandNodeToolRun(args: Args) {
+    const refs = await this.listCanvasRefs();
+    const [item] = this.selectNodes(refs, keySelectors(args));
+    const tool = flag(args, "tool");
+    if (!tool) throw new CliError("PARAM_INVALID", "node tool run 须 --tool node:<函数>", "未扣费；先 node tool list --key <key>", 2, true);
+    if (/generate(Image|Video|Audio)$/.test(tool)) {
+      throw new CliError("PERMISSION_DENIED", "生成类节点函数禁止直调", "未扣费；走 credit estimate→approve→node run 同一预算管线", 3, false);
+    }
+    let toolArgs: Record<string, unknown> = {};
+    const rawArgs = flag(args, "args-json");
+    if (rawArgs) {
+      try { toolArgs = JSON.parse(rawArgs); } catch {
+        throw new CliError("PARAM_INVALID", "--args-json 不是合法 JSON", "未扣费；例 --args-json '{\"prompt\":\"...\"}'", 2, true);
+      }
+    }
+    const headless = await createHeadlessCanvasContext(this.cwd, {});
+    try {
+      const result = await headless.context.call({
+        name: "nodeTools",
+        args: { canvasId: item!.canvas.id, nodeId: item!.node.id, name: tool, args: toolArgs },
+      });
+      return { key: item!.key, tool, result: result ?? null };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new CliError("PARAM_INVALID", message, "未扣费；node tool list 查可用函数与参数", 2, true);
+    } finally {
+      headless.dispose();
+    }
+  }
+
+  async commandAssetList(args: Args) {
+    const root = await getAssetsDirectory();
+    const query = (flag(args, "query") ?? "").toLowerCase();
+    const limit = Math.min(Math.max(Number(flag(args, "limit") ?? 50) || 50, 1), 200);
+    const items: { path: string; type: string; size?: number }[] = [];
+    const walk = async (dir: string, depth: number): Promise<void> => {
+      if (depth > 6 || items.length >= limit) return;
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (items.length >= limit) return;
+        const full = join(dir, entry.name);
+        const rel = relative(root, full).split(sep).join("/");
+        if (entry.isDirectory()) {
+          if (!query || rel.toLowerCase().includes(query)) items.push({ path: rel, type: "directory" });
+          await walk(full, depth + 1);
+        } else if (entry.isFile() && (!query || rel.toLowerCase().includes(query))) {
+          const info = await stat(full).catch(() => null);
+          items.push({ path: rel, type: "file", size: info?.size });
+        }
+      }
+    };
+    await walk(root, 0);
+    return { root: "assets", query: query || null, items, truncated: items.length >= limit };
+  }
+
+  async commandAssetImport(args: Args) {
+    const sourcePath = flag(args, "path");
+    if (!sourcePath) throw new CliError("PARAM_INVALID", "asset import 须 --path <素材库相对路径>", "未扣费；先 asset list --query <词>", 2, true);
+    const resolved = await resolveAssetPath(sourcePath);
+    const info = await stat(resolved.path).catch(() => null);
+    if (!info?.isFile()) throw new CliError("TARGET_NOT_FOUND", `素材不存在：${sourcePath}`, "未扣费；先 asset list 查准确路径", 2, true);
+    const target = flag(args, "target") ?? `assets/imported/${basename(sourcePath)}`;
+    const { path: targetPath } = await resolveWorkspacePath(this.cwd, target, true);
+    await mkdir(dirname(targetPath), { recursive: true });
+    await copyFile(resolved.path, targetPath);
+    return { source: sourcePath, workspacePath: target, size: info.size };
+  }
+
+  skillRoots() {
+    const dataDir = process.env.TOONFLOW_DATA_DIR ?? "";
+    return [
+      { scope: "workspace", root: join(this.cwd, "skill") },
+      ...(dataDir ? [{ scope: "global", root: join(dataDir, "skills") }] : []),
+    ];
+  }
+
+  async commandSkillList() {
+    const skills: any[] = [];
+    for (const { scope, root } of this.skillRoots()) {
+      const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const text = await readFile(join(root, entry.name, "SKILL.md"), "utf8").catch(() => "");
+        const description = /^description:\s*(.+)$/m.exec(text)?.[1] ?? "";
+        const version = /version:\s*"?([^"\n]+)"?/.exec(text)?.[1] ?? null;
+        skills.push({ name: entry.name, scope, description, version, hash: text ? hashText(text) : null });
+      }
+    }
+    return { skills };
+  }
+
+  async commandSkillGet(args: Args) {
+    const name = args.positional[0] ?? flag(args, "name");
+    if (!name || /[\\/]/.test(name)) throw new CliError("PARAM_INVALID", "skill get 须技能名", "未扣费；先 skill list", 2, true);
+    const relPath = flag(args, "path") ?? "SKILL.md";
+    if (relPath.includes("..")) throw new CliError("PARAM_INVALID", "skill path 不能越出技能目录", "未扣费", 2, false);
+    for (const { scope, root } of this.skillRoots()) {
+      const text = await readFile(join(root, name, relPath), "utf8").catch(() => null);
+      if (text !== null) return { name, scope, path: relPath, hash: hashText(text), content: text };
+    }
+    throw new CliError("TARGET_NOT_FOUND", `技能不存在：${name}`, "未扣费；先 skill list", 2, true);
+  }
+
   async commandModelList(args: Args) {
     const models = await listMediaModels();
     const type = flag(args, "type");
@@ -1362,6 +1482,12 @@ export class CliService {
           case "node run": data = await this.commandRun(args); break;
           case "node result": data = await this.commandResult(args); break;
           case "node reset": data = await this.commandReset(args); break;
+          case "node tool list": data = await this.commandNodeToolList(args); break;
+          case "node tool run": data = await this.commandNodeToolRun(args); break;
+          case "asset list": data = await this.commandAssetList(args); break;
+          case "asset import": data = await this.commandAssetImport(args); break;
+          case "skill list": data = await this.commandSkillList(); break;
+          case "skill get": data = await this.commandSkillGet(args); break;
           case "model list": data = await this.commandModelList(args); break;
           case "model describe": data = await this.commandModelDescribe(args); break;
           case "decision create": data = await this.commandDecisionCreate(args); break;

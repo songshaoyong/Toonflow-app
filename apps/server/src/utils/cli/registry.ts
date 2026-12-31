@@ -32,6 +32,12 @@ export const cliCommands: CliCommand[] = [
   { path: ["node", "run"], summary: "提交生成（须 quote-token 已批准，硬门禁校验）", usage: "toonflow node run --key E01/ --quote-token <t> [--wait 480] [--allow-no-ref]", write: true, spend: true },
   { path: ["node", "result"], summary: "续查生成结果，只查不重提", usage: "toonflow node result --key E01/ | --all-running [--wait 480]" },
   { path: ["node", "reset"], summary: "释放卡死节点，绝不重提", usage: "toonflow node reset --key E01/S03", write: true },
+  { path: ["node", "tool", "list"], summary: "节点函数清单（核心节点）", usage: "toonflow node tool list --key cast/敖月.常态" },
+  { path: ["node", "tool", "run"], summary: "调用节点函数（生成类禁止，须 estimate/run）", usage: "toonflow node tool run --key <key> --tool node:setPrompt --args-json '{\"prompt\":\"...\"}'", write: true },
+  { path: ["asset", "list"], summary: "全局素材库清单/搜索", usage: "toonflow asset list [--query <词>] [--limit 50]" },
+  { path: ["asset", "import"], summary: "全局素材导入当前工作区", usage: "toonflow asset import --path <素材库相对路径> [--target <工作区相对路径>]", write: true },
+  { path: ["skill", "list"], summary: "技能清单（全局+工作区）", usage: "toonflow skill list" },
+  { path: ["skill", "get"], summary: "读技能正文（带内容哈希）", usage: "toonflow skill get <技能名> [--path references/x.md]" },
   { path: ["model", "list"], summary: "模型目录（多供应商统一）", usage: "toonflow model list [--type image|video|audio]" },
   { path: ["model", "describe"], summary: "模型能力：模式/比例/分辨率/时长/参考上限", usage: "toonflow model describe <模型ID>" },
   { path: ["decision", "create"], summary: "决策卡片（选项+计费说明+推荐）", usage: "toonflow decision create --title <标题> --option \"标题|说明|recommended\"", write: true },
@@ -45,11 +51,9 @@ export const cliCommands: CliCommand[] = [
 ];
 
 export function findCliCommand(argv: string[]) {
-  const two = cliCommands.find(command => command.path.length === 2 && command.path[0] === argv[0] && command.path[1] === argv[1]);
-  if (two) return { command: two, rest: argv.slice(2) };
-  const one = cliCommands.find(command => command.path.length === 1 && command.path[0] === argv[0]);
-  if (one) return { command: one, rest: argv.slice(1) };
-  return null;
+  const sorted = [...cliCommands].sort((a, b) => b.path.length - a.path.length);
+  const hit = sorted.find(command => command.path.every((part, index) => argv[index] === part));
+  return hit ? { command: hit, rest: argv.slice(hit.path.length) } : null;
 }
 
 export function cliHelpText() {
