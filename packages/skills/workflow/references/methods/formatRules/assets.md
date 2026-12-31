@@ -14,8 +14,8 @@
 | 画面里的号码 | 电话、车牌、门牌、楼号、单号照剧情写，写法和资产表、剧本一致 |
 | 单集人物 | 只为跨两条以上片段出镜的单集人物出图，命名带集号（如“客户-第1集”），不入素材库 |
 | 画风摘要 | 独立 `画风摘要：…。` 段，≤80 字，只写媒介+造型语言+色板+材质；禁镜头词（宽银幕/景深/体积光/边缘光等）与状态词 |
-| 篇幅 | 一个资产一个目标，中文约 150–400 字，上限 800 字（CLI 硬校验） |
-| 硬门禁 | 优先 `asset build/derive` 程序拼装；node create/update/batch/estimate/run 对资产 key 一致拦截不合格提示词。设定先 `asset confirm`（外部）再生成；生成后 `qc verdict` 回写、`asset main --reason` 选主图，QC pass+主图才入库母版、才可被视频引用；缺口看 `asset completeness` 三栏 |
+| 篇幅 | 一个资产一个目标，上限 650 字（CLI 硬校验）；排除段须为最后一段，尾部反板式指令（只要特写/不要三视图等）与规范外长段一律拦截 |
+| 硬门禁 | 优先 `asset build/derive` 程序拼装；node create/update/batch/estimate/run 对资产 key 一致拦截不合格提示词。设定先 `asset confirm`（外部）再生成；生成后 `qc verdict` 回写、`asset main --reason` 选主图（QC fail 候选禁选主图）；规范+确认+QC pass+主图全齐（qualified）才入库母版、才可被视频引用，视频 estimate/run 与浏览器生成同查引用资产合格（--allow-no-ref 不放行）；derive 母版须 qualified；--param 只许生成参数白名单；缺口看 `asset completeness` 三栏摘要（--full 明细），对账 `asset reconcile`，素材文件库用 `library *`（asset 只留实体层） |
 
 ## 二、版式（新建时的默认）
 

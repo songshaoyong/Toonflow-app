@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // toonflow CLI 薄客户端：只调服务端事务 API，绝不直写画布 JSON。
 // 画布 agent 工具与本客户端共用同一 argv 执行面（同一个 CLI）。
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 
-const cliVersion = "1.2.0";
+const cliVersion = "1.3.0";
 const argv = process.argv.slice(2);
 
 // bool 开关统一解析（与服务端同一语义）：--json/--json=true 生效，--json=false 不生效，
@@ -17,7 +17,7 @@ function boolFlagState(name, short) {
     else if (item.startsWith(`--${name}=`)) {
       const value = item.slice(name.length + 3);
       if (value !== "true" && value !== "false") {
-        console.error(`错误 PARAM_INVALID: --${name} 是开关，只接受 --${name}、--${name}=true 或 --${name}=false（收到 =${value}）`);
+        writeSync(2, `错误 PARAM_INVALID: --${name} 是开关，只接受 --${name}、--${name}=true 或 --${name}=false（收到 =${value}）\n`);
         process.exit(2);
       }
       state = value === "true";
@@ -66,8 +66,7 @@ function flagValue(name, args = argv) {
 }
 
 function clientError(message) {
-  console.error(`错误 PARAM_INVALID: ${message}`);
-  console.error("未扣费、未执行；跑 toonflow --help 看可用参数");
+  writeSync(2, `错误 PARAM_INVALID: ${message}\n未扣费、未执行；跑 toonflow --help 看可用参数\n`);
   process.exit(2);
 }
 
@@ -192,8 +191,9 @@ function printEnvelope(envelope) {
     return;
   }
   if (jsonMode) {
-    const text = JSON.stringify(envelope, null, 2);
-    console.log(!fullMode && text.length > 20000 ? `${text.slice(0, 20000)}\n…[截断 ${text.length - 20000} 字，加 --full 看全量]` : text);
+    // JSON 信封永不截断：截断即坏 JSON，管道消费方（AI）无法解析。
+    // 大输出靠命令本身摘要模式（如 asset completeness 默认摘要），不靠砍 JSON。
+    console.log(JSON.stringify(envelope, null, 2));
     return;
   }
   if (envelope.error) {
@@ -337,7 +337,9 @@ function expandBatchPromptFiles(text) {
   }).join("\n");
 }
 
-main().then(code => process.exit(code)).catch(error => {
+// 不用 process.exit：大输出写管道是异步的，exit 会截断在 64KB 处成坏 JSON 且 rc 假成功。
+// 只设 exitCode，Node 等 stdout/stderr drain 完自然退出，退出码保持信封 exitCode。
+main().then(code => { process.exitCode = code; }).catch(error => {
   console.error(`错误 INTERNAL: ${error.message}；是否扣费未知时先 node result 续查，绝不重提`);
-  process.exit(6);
+  process.exitCode = 6;
 });

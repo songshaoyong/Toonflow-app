@@ -291,7 +291,33 @@ export function assetPromptIssues(key: string, prompt: string): string[] {
     }
   }
   if (/[{}]/.test(text.replace(/\{\{ref \d+\}\}/g, ""))) issues.push("提示词含未填占位符 {}");
-  if (text.length > 800) issues.push(`提示词 ${text.length} 字过长（上限800）：画风全文灌注会淹没主体，改画风摘要≤80字+逐项锚点`);
+  // 尾部反板式指令：首句声明再对，尾部一句"只要特写"就能把板式推翻，必须全文查。
+  // 先剥掉否定语境（禁止单人特写占满画面/无额外角色等），再查反板式词。
+  const antiBoardScan = text.replace(/(禁止|不要出现|无|没有)[^，。；\n]*/g, "");
+  for (const phrase of ["不要三视图", "不用三视图", "无需三视图", "取消三视图", "只要特写", "只出特写", "只画特写",
+    "只要头肩", "只画头肩", "特写占满", "占满画面", "不要全身", "不用全身", "不要正侧背", "单人特写", "单个特写",
+    "close-up only", "only a close-up", "only a portrait", "no turnaround", "single portrait only"]) {
+    if (antiBoardScan.toLowerCase().includes(phrase)) {
+      issues.push(`提示词含反板式指令「${phrase}」：定妆板必须头肩特写+无头正/侧/背全身四格，删掉尾部推翻板式的指令`);
+    }
+  }
+  // 排除段必须是最后一段：排除段之后再有任何指令文本一律拦截（尾部灌注/反板式藏身处）。
+  const exclusionTail = /排除：[^。\n]*。([\s\S]*)$/.exec(text);
+  if (exclusionTail && exclusionTail[1]!.trim()) {
+    issues.push(`排除段之后还有文本「${exclusionTail[1]!.trim().slice(0, 40)}…」：排除段须为最后一段，尾部指令/灌注删掉`);
+  }
+  // 规范外长段：只许板式首句/英文板式声明/画风摘要/锚点/状态变化/参考/排除段，
+  // 其余 >40 字的段落视为画风全文灌注或藏指令，拦截并给改法。
+  const allowedSegment = (segment: string, index: number) => index === 0
+    || /^(画风摘要|状态变化|参考|排除)：/.test(segment)
+    || /^(Character design sheet|Prop reference sheet|Environment concept sheet)\b/.test(segment)
+    || assetAnchorLabels[parts.type]!.some(label => segment.startsWith(`${label}：`));
+  text.split(/[。\n]/).map(segment => segment.trim()).filter(Boolean).forEach((segment, index) => {
+    if (!allowedSegment(segment, index) && segment.length > 40) {
+      issues.push(`提示词含规范外长段（${segment.length}字）「${segment.slice(0, 40)}…」：只许板式首句/画风摘要≤80字/逐项锚点/排除段，灌注文本删掉，用 asset build 拼装`);
+    }
+  });
+  if (text.length > 650) issues.push(`提示词 ${text.length} 字过长（上限650）：画风全文灌注会淹没主体，改画风摘要≤80字+逐项锚点，用 asset build 拼装`);
   return [...new Set(issues)];
 }
 // 固定段程序拼装：板式首句/画风摘要/锚点/排除段顺序写死，AI 只填 style 与锚点值。
@@ -307,7 +333,14 @@ export function assembleAssetPrompt(parts: AssetKeyParts, style: string, anchors
       ? "排除：无人物、无人影、无剧情动作、无文字、无水印、无标注"
       : "排除：无人物、无手部、无额外物件、无剧情背景、无文字、无水印";
   const anchorText = assetAnchorLabels[parts.type]!.map(label => `${label}：${anchors.get(label) ?? ""}`).join("；");
-  return `${first}。画风摘要：${style.trim()}。${anchorText}。${extra ? `${extra.trim().replace(/。$/, "")}。` : ""}${exclusion}。`;
+  // 英文 character design sheet 四格空间声明：图片模型对英文板式布局执行率更高，
+  // 与中文首句同义重复声明四格位置，锚点仍中文逐项（同脸靠锚点，不靠翻译）。
+  const sheet = parts.type === "cast"
+    ? "Character design sheet, four equal vertical panels side by side in one row: panel 1 head-and-shoulders portrait, panel 2 headless front full body, panel 3 headless side full body, panel 4 headless back full body, same character, same outfit, full bodies visible from neck to feet, plain light grey background。"
+    : parts.type === "prop"
+      ? "Prop reference sheet, four equal panels side by side: front view, side view, back view and detail close-up of the same prop, plain light grey background。"
+      : "Environment concept sheet: one single wide establishing view of the space, clear foreground, midground and background。";
+  return `${first}。${sheet}画风摘要：${style.trim()}。${anchorText}。${extra ? `${extra.trim().replace(/。$/, "")}。` : ""}${exclusion}。`;
 }
 function parseAnchorsFromPrompt(type: string, prompt: string) {
   const anchors = new Map<string, string>();
@@ -541,6 +574,7 @@ export class CliService {
       nodes: refs.reduce((sum, ref) => sum + ref.canvas.nodes.length, 0),
       keyedNodes: this.allNodes(refs).filter(item => item.key).length,
       headlessEnabled: isHeadlessCanvasEnabled(),
+      pendingPhase3: ["voice list/assign/run", "pre-review", "resource fit", "group/layout", "script/storyboard 自动登记预期"],
       budgets: state.budgets, usage: state.usage, settings: state.settings,
       cliVersion, protocolVersion: cliProtocolVersion,
     };
@@ -716,6 +750,18 @@ export class CliService {
   }
 
   async applyNodeFields(item: NodeRef, args: Args) {
+    // --param 只许生成参数白名单：prompt/model/outputs/cliKey/cliRef/cliRefs/mediaTask 等
+    // 受控字段一律禁写，改提示词走 --prompt（资产规范校验）、改模型走 --model（目录校验），
+    // 产物/引用/任务状态只能由生成与 ref 命令写。node create/update/batch 共用本入口。
+    const paramWhitelist = new Set(["ratio", "size", "duration", "resolution", "mode", "generateAudio",
+      "language", "sampleRate", "format", "seed", "negativePrompt", "width", "height", "fps", "quality"]);
+    for (const pair of flagAll(args, "param")) {
+      const field = pair.slice(0, pair.indexOf("="));
+      if (!paramWhitelist.has(field)) {
+        throw new CliError("PARAM_INVALID", `--param 禁写受控字段「${field}」（${item.key}）`,
+          `未扣费、未写入；--param 只许 ${[...paramWhitelist].join("/")}；改提示词用 --prompt、改模型用 --model、引用用 ref create`, 2, true);
+      }
+    }
     const name = flag(args, "name");
     if (name) item.node.data = { ...item.node.data, label: name };
     const prompt = flag(args, "prompt");
@@ -736,6 +782,10 @@ export class CliService {
     }
     const asset = flag(args, "asset");
     if (asset) {
+      if (parseAssetKey(item.key)) {
+        throw new CliError("PARAM_INVALID", `资产变体 ${item.key} 禁用 --asset 直写产物（绕 QC/主图）`,
+          `未扣费；手动图走 asset import --key ${item.key} --path <工作区图片> 登记候选，再 qc verdict + asset main`, 2, true);
+      }
       if (item.node.type !== "remote-imageNode") {
         throw new CliError("PARAM_INVALID", "--asset 只用于 imageNode（本地图节点）",
           "未扣费；node create --type imageNode --asset <路径> 建图，再 ref create/edge create 连到镜头", 2, true);
@@ -796,6 +846,10 @@ export class CliService {
       return existing;
     }
     const typeName = flag(args, "type") ?? (key.startsWith("E") ? "video" : "image");
+    if (parseAssetKey(key) && !["image", "role", "scene", "prop"].includes(typeName)) {
+      throw new CliError("PARAM_INVALID", `资产变体 ${key} 只能建图片生成节点（收到 --type ${typeName}）`,
+        "未扣费；用 asset build --key <变体> 程序拼装建资产节点", 2, true);
+    }
     const type = createTypeMap[typeName];
     if (!type) throw new CliError("PARAM_INVALID", `未知节点类型：${typeName}`, "未扣费；可选 image|video|role|scene|prop|text|audio", 2, true);
     const canvas = this.pickCanvas(refs, args, key);
@@ -1308,7 +1362,7 @@ export class CliService {
       const price = await this.priceOf(item);
       let invalid: string | null = null;
       try {
-        await this.validateRunItem(item, args);
+        await this.validateRunItem(item, args, refs);
       } catch (error) {
         invalid = error instanceof Error ? error.message : String(error);
       }
@@ -1325,6 +1379,7 @@ export class CliService {
             duration: Number(item.node.data?.duration ?? 0) || null,
             resolution: item.node.data?.resolution || null,
             incomingRefs: this.incomingEdges(item.canvas, item.node.id).length,
+            referencedAssets: this.referencedAssetKeys(refs, item),
           } : {}),
         },
         configHash: configHash(item),
@@ -1376,7 +1431,29 @@ export class CliService {
     });
   }
 
-  async validateRunItem(item: NodeRef, args: Args) {
+  // 视频引用资产解析：cliRefs 声明 + 入边来源（引用实例 cliRef.fromKey / 资产母版直连 /
+  // 存量 E01/ref-<名>.<变体> 按名解析母版）。estimate/run/浏览器生成共用同一解析。
+  referencedAssetKeys(refs: CanvasRef[], item: NodeRef): string[] {
+    const keys = new Set<string>();
+    const add = (key: unknown) => { if (typeof key === "string" && parseAssetKey(key)) keys.add(key); };
+    for (const decl of Array.isArray(item.node.data?.cliRefs) ? item.node.data.cliRefs : []) add(decl?.fromKey);
+    const all = this.allNodes(refs);
+    for (const edge of this.incomingEdges(item.canvas, item.node.id)) {
+      const source = item.canvas.canvas.nodes.find(node => node.id === edge.source);
+      if (!source) continue;
+      add(source.data?.cliRef?.fromKey);
+      add(nodeKey(source));
+      const legacy = /^E\d+\/ref-(.+)\.([^.]+)$/.exec(nodeKey(source));
+      if (legacy) {
+        const candidates = all.map(entry => entry.key)
+          .filter(key => new RegExp(`^(cast|scene|prop)/${legacy[1]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.`).test(key));
+        add(candidates.find(key => key.endsWith(`.${legacy[2]}`)) ?? candidates[0]);
+      }
+    }
+    return [...keys].sort();
+  }
+
+  async validateRunItem(item: NodeRef, args: Args, refs?: CanvasRef[]) {
     const mediaType = generationTypes[item.node.type ?? ""]!;
     const identity = modelIdentity(item.node);
     if (!String(item.node.data?.prompt ?? "").trim()) {
@@ -1421,6 +1498,22 @@ export class CliService {
       }
     }
     if (mediaType === "video") {
+      // 引用资产合格门禁：存量连线/事后变坏同样拦截，特写代替三视图不许被视频引用生成。
+      // --allow-no-ref 只放行零参考，不放行未合格引用。
+      const allRefs = refs ?? await this.listCanvasRefs();
+      const referenced = this.referencedAssetKeys(allRefs, item);
+      if (referenced.length) {
+        const state = await this.readState();
+        const unqualified = referenced
+          .map(key => this.assetStatus(allRefs, state, key))
+          .filter(status => !status.qualified);
+        if (unqualified.length) {
+          throw new CliError("QC_FAILED",
+            `${item.key} 引用的资产未合格，禁止视频生成：${unqualified.map(status => `${status.key}（${status.gaps.map(gap => gap.reason).join("；") || "未合格"}）`).join("；")}`,
+            "未扣费；先 asset completeness 看缺口，补齐规范/确认/QC pass/选主图后重新 estimate（--allow-no-ref 不放行未合格引用）",
+            3, true, false, { unqualified: unqualified.map(status => ({ key: status.key, gaps: status.gaps })) });
+        }
+      }
       const incoming = this.incomingEdges(item.canvas, item.node.id);
       const imageIncoming = incoming.filter(edge => {
         const source = item.canvas.canvas.nodes.find(node => node.id === edge.source);
@@ -1492,10 +1585,10 @@ export class CliService {
       }
       if (dryRun) {
         // dry-run 预检收集问题不拦截，让 AI 一次看全会卡在哪。
-        try { await this.validateRunItem(item, args); }
+        try { await this.validateRunItem(item, args, refs); }
         catch (error) { validationErrors.push(error instanceof Error ? error.message : String(error)); }
       } else {
-        await this.validateRunItem(item, args);
+        await this.validateRunItem(item, args, refs);
       }
     }
     if (!dryRun && (quote as any).invalidCount > 0) {
@@ -1739,6 +1832,27 @@ export class CliService {
         throw new CliError("PARAM_INVALID", "--args-json 不是合法 JSON", "未扣费；例 --args-json '{\"prompt\":\"...\"}'", 2, true);
       }
     }
+    // 节点函数旁路门禁：setPrompt 对资产走同一规范校验；setConfig 禁带受控字段；
+    // 资产节点只许 getConfig/setConfig(模型参数)/setPrompt(规范过)/状态查询，setImage 等直写产物禁用。
+    const toolName = tool.replace(/^node:/, "");
+    const controlledInArgs = ["prompt", "outputs", "cliKey", "cliRef", "cliRefs", "mediaTask", "cliConfigHash", "assetLibraryPath"]
+      .filter(field => field in toolArgs);
+    if (toolName === "setConfig" && controlledInArgs.length) {
+      throw new CliError("PARAM_INVALID", `node:setConfig 禁带受控字段：${controlledInArgs.join("、")}`,
+        "未扣费、未写入；改提示词用 node update --prompt（资产规范校验）或 asset build，产物/引用只能由生成与 ref 命令写", 2, true);
+    }
+    if (parseAssetKey(item!.key)) {
+      if (toolName === "setPrompt") {
+        const issues = assetPromptIssues(item!.key, String(toolArgs.prompt ?? ""));
+        if (issues.length) {
+          throw new CliError("PARAM_INVALID", `${item!.key} 资产规范不合格：${issues.join("；")}`,
+            `未扣费、未写入；用 asset build --key ${item!.key} 程序拼装`, 2, true, false, { issues });
+        }
+      } else if (!["getConfig", "setConfig", "getGenerationStatus", "cancelGeneration"].includes(toolName)) {
+        throw new CliError("PERMISSION_DENIED", `资产节点 ${item!.key} 禁用 node:${toolName}（直写产物/文本绕 QC 主图）`,
+          "未扣费；手动图走 asset import 登记候选，选图走 asset main，提示词走 asset build", 3, false);
+      }
+    }
     const headless = await createHeadlessCanvasContext(this.cwd, {});
     try {
       const result = await headless.context.call({
@@ -1922,10 +2036,10 @@ export class CliService {
       return { key: variantKey, image: imagePath, candidates: await this.candidateList(item!), hint: `qc verdict --key ${variantKey} 看图判定后 asset main 选主图` };
     }
     const sourcePath = flag(args, "path");
-    if (!sourcePath) throw new CliError("PARAM_INVALID", "asset import 须 --path <素材库相对路径>", "未扣费；先 asset list --query <词>", 2, true);
+    if (!sourcePath) throw new CliError("PARAM_INVALID", "library import 须 --path <素材库相对路径>", "未扣费；先 library list --query <词>", 2, true);
     const resolved = await resolveAssetPath(sourcePath);
     const info = await stat(resolved.path).catch(() => null);
-    if (!info?.isFile()) throw new CliError("TARGET_NOT_FOUND", `素材不存在：${sourcePath}`, "未扣费；先 asset list 查准确路径", 2, true);
+    if (!info?.isFile()) throw new CliError("TARGET_NOT_FOUND", `素材不存在：${sourcePath}`, "未扣费；先 library list 查准确路径", 2, true);
     const target = flag(args, "target") ?? `assets/imported/${basename(sourcePath)}`;
     const { path: targetPath } = await resolveWorkspacePath(this.cwd, target, true);
     await mkdir(dirname(targetPath), { recursive: true });
@@ -1935,7 +2049,7 @@ export class CliService {
 
   async commandAssetRead(args: Args) {
     const path = flag(args, "path");
-    if (!path) throw new CliError("PARAM_INVALID", "asset read 须 --path", "未扣费；先 asset list", 2, true);
+    if (!path) throw new CliError("PARAM_INVALID", "asset read 须 --path", "未扣费；先 library list", 2, true);
     const file = await readAssetFile(path);
     const text = /\.(md|txt|json|ya?ml|csv)$/i.test(path) ? Buffer.from(file.content).toString("utf8").slice(0, 20000) : null;
     return { path: file.path, revision: file.revision, size: file.content.byteLength, text };
@@ -1961,7 +2075,7 @@ export class CliService {
   async commandAssetUpdate(args: Args) {
     const path = flag(args, "path");
     const revision = flag(args, "revision");
-    if (!path || !revision) throw new CliError("PARAM_INVALID", "asset update 须 --path 与 --revision（先 asset read）", "未扣费", 2, true);
+    if (!path || !revision) throw new CliError("PARAM_INVALID", "library update 须 --path 与 --revision（先 library read）", "未扣费", 2, true);
     return writeAssetFile(path, await this.assetSourceContent(args), revision);
   }
 
@@ -2013,8 +2127,9 @@ export class CliService {
     const qcPass = qc?.verdict === "pass" && !!main?.path && qc.path === main.path;
     const gaps: { reason: string; next: string[] }[] = [];
     if (!item) gaps.push({ reason: "预期变体未建节点", next: ["asset", "build", "--key", key, "--style", "<画风摘要>", "--anchor", `${assetAnchorLabels[parts.type]![0]}=<内容>`] });
-    else if (issues.length) gaps.push({ reason: `规范不合格：${issues.join("；")}`, next: ["asset", "build", "--key", key, "--style", "<画风摘要>", "--anchor", "..."] });
-    else if (!confirmed) gaps.push({ reason: confirmStale ? "确认后改词，确认失效" : "设定未确认", next: ["asset", "confirm", "--key", key] });
+    // 缺口全列：规范不合格不隐藏未确认，未确认不隐藏未生成/QC，一次看全待办。
+    if (item && issues.length) gaps.push({ reason: `规范不合格：${issues.join("；")}`, next: ["asset", "build", "--key", key, "--style", "<画风摘要>", "--anchor", "..."] });
+    if (item && !confirmed) gaps.push({ reason: confirmStale ? "确认后改词，确认失效" : "设定未确认", next: ["asset", "confirm", "--key", key] });
     if (item && !hasImage) gaps.push({ reason: "未生成图片", next: ["credit", "estimate", "--key", key] });
     if (item && hasImage && !mainCurrent) {
       gaps.push({ reason: main?.path && main.path !== outputUrl ? "换图后主图已过期，未重选" : "未选主图（或无理由）", next: ["asset", "main", "--key", key, "--candidate", "1", "--reason", "<理由>"] });
@@ -2062,6 +2177,67 @@ export class CliService {
     return { expected, changed: keys, removed: remove, hint: "asset completeness 看三栏缺口" };
   }
 
+  // 实体对账（只读）：cliState 与画布扫描核对，孤儿/断引用/入库未合格明示，绝不自动删除或修复。
+  async commandAssetReconcile(args: Args) {
+    const refs = await this.listCanvasRefs();
+    const state = await this.readState();
+    const all = this.allNodes(refs);
+    const assetNodes = all.filter(item => parseAssetKey(item.key) && !this.isRefInstance(item));
+    const nodeKeys = new Set(assetNodes.map(item => item.key));
+    const expected = this.expectedAssetKeys(refs, state);
+    const recordKeys = Object.keys(state.assets.variants).filter(key => parseAssetKey(key));
+    const byKey = new Map<string, NodeRef[]>();
+    for (const item of all.filter(entry => entry.key)) {
+      byKey.set(item.key, [...(byKey.get(item.key) ?? []), item]);
+    }
+    const duplicateKeys = [...byKey.entries()].filter(([, items]) => items.length > 1)
+      .map(([key, items]) => ({ key, nodes: items.map(item => ({ canvas: item.canvas.name, id: item.node.id })) }));
+    const declarations = this.refDeclarations(refs);
+    const brokenFrom = declarations.filter(decl => parseAssetKey(decl.from) && !nodeKeys.has(decl.from));
+    const brokenRefKey = declarations.filter(decl => !byKey.has(decl.refKey));
+    const staleInstances = all.filter(item => item.node.data?.cliRef)
+      .map(item => {
+        const source = all.find(entry => entry.key === item.node.data.cliRef.fromKey);
+        const version = hashText(JSON.stringify(source?.node.data?.outputs ?? {}));
+        return { key: item.key, from: item.node.data.cliRef.fromKey, stale: !!item.node.data.cliRef.stale || version !== item.node.data.cliRef.mainVersion, sourceExists: !!source };
+      }).filter(entry => entry.stale || !entry.sourceExists);
+    const statuses = expected.map(key => this.assetStatus(refs, state, key));
+    const ingestedUnqualified = statuses.filter(status => status.ingest?.path && !status.qualified)
+      .map(status => ({ key: status.key, ingestPath: status.ingest.path, gaps: status.gaps.map(gap => gap.reason) }));
+    const qualifiedNotIngested = statuses.filter(status => status.qualified && !status.ingest?.path)
+      .map(status => status.key);
+    const full = hasFlag(args, "full");
+    const cap = <T,>(list: T[]) => full ? list : list.slice(0, 50);
+    const report = {
+      summary: {
+        canvases: refs.length, assetNodes: assetNodes.length, expected: expected.length,
+        variantRecords: recordKeys.length,
+        orphanRecords: recordKeys.filter(key => !nodeKeys.has(key)).length,
+        expectedMissingNodes: expected.filter(key => !nodeKeys.has(key)).length,
+        nodesWithoutRecord: assetNodes.filter(item => !state.assets.variants[item.key]).length,
+        duplicateKeys: duplicateKeys.length,
+        refDeclarations: declarations.length,
+        brokenFrom: brokenFrom.length, brokenRefKey: brokenRefKey.length,
+        staleInstances: staleInstances.length,
+        ingestedUnqualified: ingestedUnqualified.length,
+        qualifiedNotIngested: qualifiedNotIngested.length,
+        qualified: statuses.filter(status => status.qualified).length,
+      },
+      orphanRecords: cap(recordKeys.filter(key => !nodeKeys.has(key))),
+      expectedMissingNodes: cap(expected.filter(key => !nodeKeys.has(key))),
+      nodesWithoutRecord: cap(assetNodes.filter(item => !state.assets.variants[item.key]).map(item => item.key)),
+      duplicateKeys: cap(duplicateKeys),
+      brokenFrom: cap(brokenFrom), brokenRefKey: cap(brokenRefKey),
+      staleInstances: cap(staleInstances),
+      ingestedUnqualified: cap(ingestedUnqualified),
+      qualifiedNotIngested: cap(qualifiedNotIngested),
+      confirmStale: cap(statuses.filter(status => status.confirmStale).map(status => status.key)),
+      truncated: !full && [recordKeys, expected, duplicateKeys, declarations, staleInstances, ingestedUnqualified].some(list => list.length > 50),
+      hint: "只读对账，未自动删除/修复任何记录；孤儿记录确认无用后由 song 决定清理，断引用用 ref create/edge sync 修，入库未合格先补齐合格门禁",
+    };
+    return report;
+  }
+
   async commandAssetCompleteness(args: Args) {
     const refs = await this.listCanvasRefs();
     const state = await this.readState();
@@ -2086,14 +2262,55 @@ export class CliService {
     }
     const staleRecords = Object.keys(state.assets.variants)
       .filter(key => parseAssetKey(key) && !this.allNodes(refs).some(item => item.key === key));
+    const totals = {
+      expected: variants.length,
+      existing: variants.filter(variant => variant.exists).length,
+      qualified: variants.filter(variant => variant.qualified).length,
+      entities: entities.size,
+      incompleteEntities: [...entities.values()].filter(entry => entry.qualified < entry.expected).length,
+    };
+    const gapCategory = (reason: string) => reason.startsWith("规范不合格") ? "规范不合格"
+      : reason.startsWith("确认后改词") ? "确认失效"
+      : reason.startsWith("设定未确认") ? "未确认"
+      : reason.startsWith("预期变体未建") ? "预期未建节点"
+      : reason.startsWith("未生成") ? "未生成"
+      : reason.startsWith("换图后主图") ? "主图过期"
+      : reason.startsWith("未选主图") ? "未选主图"
+      : reason.startsWith("QC fail") ? "QC fail"
+      : reason.startsWith("QC pass 未绑") ? "QC未绑主图"
+      : reason.startsWith("未 QC") ? "未QC" : "其他";
+    const gapSummary: Record<string, number> = {};
+    for (const variant of variants) for (const gap of variant.gaps) {
+      const category = gapCategory(gap.reason);
+      gapSummary[category] = (gapSummary[category] ?? 0) + 1;
+    }
+    const firstIncomplete = variants.find(variant => variant.gaps.length);
+    const firstGap = firstIncomplete
+      ? { key: firstIncomplete.key, reason: firstIncomplete.gaps[0]!.reason, next: firstIncomplete.gaps[0]!.next }
+      : null;
+    if (!hasFlag(args, "full")) {
+      // 默认摘要：totals + 逐实体计数 + 缺口分类汇总，真实项目一命令可读可管道解析；
+      // 逐变体明细加 --full（或 --key <实体> 缩小范围后 --full）。
+      return {
+        totals, gapSummary, firstGap, staleRecords,
+        entities: [...entities.values()].map(entry => {
+          const entityGaps: Record<string, number> = {};
+          for (const variant of entry.variants) for (const gap of variant.gaps) {
+            const category = gapCategory(gap.reason);
+            entityGaps[category] = (entityGaps[category] ?? 0) + 1;
+          }
+          return {
+            entityKey: entry.entityKey, type: entry.type, entity: entry.entity,
+            expected: entry.expected, existing: entry.existing, qualified: entry.qualified,
+            incomplete: entry.expected - entry.qualified, gapSummary: entityGaps,
+            incompleteVariants: entry.variants.filter((variant: any) => !variant.qualified).map((variant: any) => variant.key),
+          };
+        }),
+        hint: "摘要模式；逐变体缺口明细加 --full，单实体 asset completeness --key <实体> --full；合格=有图+规范过+确认+QC pass+主图及理由",
+      };
+    }
     return {
-      totals: {
-        expected: variants.length,
-        existing: variants.filter(variant => variant.exists).length,
-        qualified: variants.filter(variant => variant.qualified).length,
-        entities: entities.size,
-        incompleteEntities: [...entities.values()].filter(entry => entry.qualified < entry.expected).length,
-      },
+      totals, gapSummary, firstGap,
       entities: [...entities.values()],
       staleRecords,
       hint: "缺口逐项看 entities[].variants[].gaps 与 next；合格=有图+规范过+确认+QC pass+主图及理由",
@@ -2173,7 +2390,7 @@ export class CliService {
         incomplete: entry.expected - entry.qualified,
       })),
       totals: completeness.totals,
-      hint: "asset completeness 看逐变体缺口；asset list --library 查全局素材文件库",
+      hint: "asset completeness 看三栏摘要（--full 逐变体）；全局素材文件库用 library list",
     };
   }
 
@@ -2259,12 +2476,20 @@ export class CliService {
     return { confirmed, hint: "credit estimate 报价后 approve 再 run" };
   }
 
-  // QC pass + 主图齐备才入库母版；失败显式记录，不假装成功。调用方负责写画布/状态。
+  // 合格才入库母版：规范过+已确认（哈希未失效）+QC pass 绑主图+主图及理由+主图即当前图，
+  // 缺一不入库（未确认/规范坏的图不许进素材库冒充母版）。失败显式记录，不假装成功。
   async maybeIngestAsset(state: CliState, key: string, item: NodeRef) {
     const record = state.assets.variants[key] ?? {};
     const main = record.main;
-    if (!main?.path || !main.reason || record.qc?.verdict !== "pass" || record.qc.path !== main.path) {
-      return { ingested: false, reason: "QC pass+主图未齐备，不入库母版" };
+    const outputUrl = (Object.values(item.node.data?.outputs ?? {})[0] as any)?.value?.url ?? null;
+    const missing: string[] = [];
+    if (assetPromptIssues(key, String(item.node.data?.prompt ?? "")).length) missing.push("规范不合格");
+    if (!record.confirm || record.confirm.promptHash !== this.assetConfirmHash(item, record)) missing.push("设定未确认/确认失效");
+    if (!main?.path || !main.reason) missing.push("未选主图（或无理由）");
+    if (record.qc?.verdict !== "pass" || record.qc.path !== main?.path) missing.push("QC未pass绑主图");
+    if (main?.path && main.path !== outputUrl) missing.push("主图不是当前图");
+    if (missing.length) {
+      return { ingested: false, reason: `未合格不入库母版：${missing.join("、")}` };
     }
     if (record.ingest?.forPath === main.path && record.ingest?.path) {
       return { ingested: true, path: record.ingest.path, already: true };
@@ -2312,6 +2537,14 @@ export class CliService {
       .map(entry => entry.key);
     const state = await this.readState();
     const previousMain = state.assets.variants[key]?.main ?? null;
+    // QC fail 候选拒绝选主图：按该图最新 QC 结论判定，fail 图不能先占主图等 pass 后自动入库。
+    const record = state.assets.variants[key] ?? {};
+    const latestVerdict = [...(record.qcHistory ?? []), ...(record.qc ? [record.qc] : [])]
+      .filter((entry: any) => entry?.path === candidate.path).at(-1);
+    if (latestVerdict?.verdict === "fail") {
+      throw new CliError("QC_FAILED", `候选 ${candidateNumber} 已 QC fail，不能选为主图：${latestVerdict.reason ?? ""}`,
+        `未扣费、未选图；重生成或换候选后重新 qc verdict --key ${key} --candidate <n>，pass 后再 asset main`, 3, true);
+    }
     if (hasFlag(args, "dry-run")) {
       return { dryRun: true, key, candidate, reason, previousMain, impact: { referencedBy }, hint: "去掉 --dry-run 执行；follow 引用自动刷新、pin 标 stale" };
     }
@@ -2413,6 +2646,14 @@ export class CliService {
     const motherOutput = (Object.values(mother!.node.data?.outputs ?? {})[0] as any)?.value?.url;
     if (!motherOutput) throw new CliError("PRECONDITION_FAILED", `母版 ${fromKey} 还没有图片，不能派生`, `未扣费；先生成并 QC 母版：asset completeness --key ${fromParts.entityKey}`, 3, true);
     const state = await this.readState();
+    // 母版必须 qualified 才能派生：未确认/未 QC/无主图的母版派生会把不合格脸复制到所有状态变体。
+    const motherStatus = this.assetStatus(refs, state, fromKey);
+    if (!motherStatus.qualified) {
+      throw new CliError("PRECONDITION_FAILED",
+        `母版 ${fromKey} 未合格不能派生：${motherStatus.gaps.map(gap => gap.reason).join("；")}`,
+        `未扣费、未建变体；先补齐母版规范/确认/QC pass/选主图：asset completeness --key ${fromParts.entityKey} --full`, 3, true,
+        false, { gaps: motherStatus.gaps });
+    }
     const motherRecord = state.assets.variants[fromKey] ?? {};
     const style = flag(args, "style") ?? motherRecord.fields?.style
       ?? assetSegment(String(mother!.node.data?.prompt ?? ""), "画风摘要") ?? "";
@@ -2747,7 +2988,7 @@ export class CliService {
         if (this.actor === "canvas-agent" && path === "qc verdict" && hasFlag(args, "pass")) {
           throw new CliError("PERMISSION_DENIED", "画布 agent 无权自判 QC pass（fail 可记录）", "未扣费; QC pass 由 song/外部入口看图判定", 3, false);
         }
-        if (this.actor === "canvas-agent" && path === "asset delete") {
+        if (this.actor === "canvas-agent" && ["asset delete", "library delete"].includes(path)) {
           throw new CliError("PERMISSION_DENIED", "画布 agent 无权删除素材", "未扣费; 删除由 song/外部入口执行", 3, false);
         }
         if (this.actor === "canvas-agent" && path === "canvas settings" && ["budget-credits", "budget-rh", "budget-local"].some(name => flag(args, name) !== undefined)) {
@@ -2798,6 +3039,7 @@ export class CliService {
             ? await this.commandAssetList(args) : await this.commandAssetEntities(args); break;
           case "asset expect": data = await this.commandAssetExpect(args); break;
           case "asset completeness": data = await this.commandAssetCompleteness(args); break;
+          case "asset reconcile": data = await this.commandAssetReconcile(args); break;
           case "asset get": data = await this.commandAssetGet(args); break;
           case "asset build": data = await this.commandAssetBuild(args); break;
           case "asset confirm": data = await this.commandAssetConfirm(args); break;
@@ -2806,12 +3048,14 @@ export class CliService {
           case "qc verdict": data = await this.commandQcVerdict(args); break;
           case "qc list": data = await this.commandQcList(args); break;
           case "asset import": data = await this.commandAssetImport(args); break;
-          case "asset read": data = await this.commandAssetRead(args); break;
-          case "asset create": data = await this.commandAssetCreate(args); break;
-          case "asset update": data = await this.commandAssetUpdate(args); break;
-          case "asset mkdir": data = await this.commandAssetMkdir(args); break;
-          case "asset move": data = await this.commandAssetMove(args); break;
-          case "asset delete": data = await this.commandAssetDelete(args); break;
+          case "library list": data = await this.commandAssetList(args); break;
+          case "library import": data = await this.commandAssetImport(args); break;
+          case "asset read": case "library read": data = await this.commandAssetRead(args); break;
+          case "asset create": case "library create": data = await this.commandAssetCreate(args); break;
+          case "asset update": case "library update": data = await this.commandAssetUpdate(args); break;
+          case "asset mkdir": case "library mkdir": data = await this.commandAssetMkdir(args); break;
+          case "asset move": case "library move": data = await this.commandAssetMove(args); break;
+          case "asset delete": case "library delete": data = await this.commandAssetDelete(args); break;
           case "skill create": data = await this.commandSkillWrite(args, true); break;
           case "skill update": data = await this.commandSkillWrite(args, false); break;
           case "skill list": data = await this.commandSkillList(); break;
@@ -2958,12 +3202,15 @@ export class CliService {
       case "ref list":
         return [{ argv: ["edge", "sync", "--dry-run"], reason: "校验引用连线与过期状态" }];
       case "asset completeness": {
-        const firstGap = (data?.entities ?? []).flatMap((entry: any) => entry.variants ?? [])
-          .find((variant: any) => variant.gaps?.length);
+        const firstGap = data?.firstGap
+          ?? (data?.entities ?? []).flatMap((entry: any) => entry.variants ?? [])
+            .find((variant: any) => variant.gaps?.length);
         return firstGap
-          ? [{ argv: firstGap.next, reason: `${firstGap.key} 缺口：${firstGap.gaps[0].reason}` }]
+          ? [{ argv: firstGap.next, reason: `${firstGap.key} 缺口：${firstGap.reason ?? firstGap.gaps[0].reason}` }]
           : [{ argv: ["credit", "estimate", "--all-pending"], reason: "资产全合格，可报价待生成" }];
       }
+      case "asset reconcile":
+        return [{ argv: ["asset", "completeness"], reason: "对账后看完整度三栏缺口" }];
       case "asset expect":
       case "asset list":
         return [{ argv: ["asset", "completeness"], reason: "看完整度三栏缺口" }];
@@ -3059,12 +3306,44 @@ export async function assertBrowserGenerationAllowed(
   const service = new CliService(cwd, "human-browser");
   const state = await service.readState();
   const settings = state.settings[canvasPath ?? "_workspace"] ?? state.settings._workspace ?? {};
-  if (mediaType === "video" && settings.requireVideoReference && nodeId && canvasPath) {
+  // 浏览器点生成与 CLI 同一质量门禁（能定位节点时）：
+  // 资产图生成须规范过+设定已确认（QC/主图在生成候选之后，不在此前置）；
+  // 视频引用资产须 qualified（规范/确认/QC pass/主图全齐），未合格拦截不扣费。
+  if (nodeId && canvasPath) {
     const refs = await service.listCanvasRefs();
-    const ref = refs.find(entry => entry.id === canvasPath);
-    const incoming = ref ? service.incomingEdges(ref, nodeId) : [];
-    if (!incoming.length) {
-      throw Object.assign(new Error("NO_REFERENCE：视频节点零参考，已拦截（与 CLI 同一门禁）"), { status: 400, code: "NO_REFERENCE" });
+    const ref = refs.find(entry => entry.id === canvasPath || entry.name === canvasPath);
+    const node = ref?.canvas.nodes.find(entry => entry.id === nodeId);
+    if (ref && node) {
+      const item: NodeRef = { canvas: ref, node, key: nodeKey(node) };
+      if (mediaType === "image" && parseAssetKey(item.key)) {
+        const prompt = typeof request.prompt === "string" && request.prompt.trim()
+          ? request.prompt : String(node.data?.prompt ?? "");
+        const issues = assetPromptIssues(item.key, prompt);
+        if (issues.length) {
+          throw Object.assign(new Error(`PARAM_INVALID：${item.key} 资产规范不合格，已拦截不扣费：${issues.join("；")}（用 CLI asset build 程序拼装）`),
+            { status: 400, code: "PARAM_INVALID" });
+        }
+        const record = state.assets.variants[item.key];
+        if (!record?.confirm || record.confirm.promptHash !== service.assetConfirmHash(item, record)) {
+          throw Object.assign(new Error(`PRECONDITION_FAILED：${item.key} 设定未确认或确认后改词，已拦截不扣费（外部入口 asset confirm --key ${item.key} 后再生成）`),
+            { status: 400, code: "PRECONDITION_FAILED" });
+        }
+      }
+      if (mediaType === "video") {
+        const referenced = service.referencedAssetKeys(refs, item);
+        const unqualified = referenced
+          .map(key => service.assetStatus(refs, state, key))
+          .filter(status => !status.qualified);
+        if (unqualified.length) {
+          throw Object.assign(new Error(`QC_FAILED：${item.key || nodeId} 引用的资产未合格，禁止视频生成，已拦截不扣费：${unqualified.map(status => `${status.key}（${status.gaps.map(gap => gap.reason).join("；")}）`).join("；")}`),
+            { status: 400, code: "QC_FAILED" });
+        }
+        const incoming = service.incomingEdges(ref, nodeId);
+        const declaredRefs = Array.isArray(node.data?.cliRefs) ? node.data.cliRefs.length : 0;
+        if (!incoming.length && (settings.requireVideoReference || declaredRefs > 0)) {
+          throw Object.assign(new Error("NO_REFERENCE：视频节点零参考（已声明引用但无入边，或项目要求视频参考），已拦截不扣费（与 CLI 同一门禁）"), { status: 400, code: "NO_REFERENCE" });
+        }
+      }
     }
   }
   const currency = currencyOf(String(request.providerId ?? ""), String(request.modelId ?? ""));
