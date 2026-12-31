@@ -802,14 +802,15 @@ export async function createHeadlessCanvasContext(cwd: string, options: { budget
     return { label, handles: [], outputs: {} };
   }
 
-  async function ingestGeneratedImage(canvasId: string, nodeId: string, file: { path: string; mimeType: string }) {
+  async function ingestGeneratedImage(canvasId: string, nodeId: string, file: { path: string; mimeType: string }, mediaType: "image" | "video" | "audio" = "image") {
     try {
       const { path } = await resolveWorkspacePath(cwd, file.path);
       const content = await readFile(path);
       const canvas = await readCanvas(canvasId);
       const node = findNode(canvas, nodeId);
       const label = nodeLabel(node);
-      const category = /^角色/.test(label) ? "角色" : /^场景/.test(label) ? "场景" : /^道具/.test(label) ? "道具" : "图片";
+      const category = mediaType === "video" ? "视频" : mediaType === "audio" ? "音频"
+        : /^角色/.test(label) ? "角色" : /^场景/.test(label) ? "场景" : /^道具/.test(label) ? "道具" : "图片";
       const project = basename(cwd) || "项目";
       const extension = (file.path.split(".").pop() || "png").replace(/[^a-z0-9]/gi, "").toLowerCase() || "png";
       const stem = (label || "生成图片").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 80);
@@ -1074,7 +1075,7 @@ export async function createHeadlessCanvasContext(cwd: string, options: { budget
           const task = targetNode.data.mediaTask as Record<string, unknown> | undefined;
           targetNode.data = { ...targetNode.data, outputs, mediaTask: { ...(task ?? baseTask), taskId, state: "succeeded", applied: true } };
         });
-        if (mediaType === "image" && first) await ingestGeneratedImage(canvasId, nodeId, first);
+        if (first) await ingestGeneratedImage(canvasId, nodeId, first, mediaType);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         await mutateCanvas(canvasId, target => {

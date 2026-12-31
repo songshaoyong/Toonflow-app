@@ -132,6 +132,15 @@ function currencyOf(providerId: string) {
   return "credits";
 }
 
+// cliState 单写者锁：同一工作区的报价/批准/预算/账本读改写串行，避免并发覆盖。
+const stateLocks = new Map<string, Promise<unknown>>();
+export function withStateLock<T>(cwd: string, fn: () => Promise<T>): Promise<T> {
+  const previous = stateLocks.get(cwd) ?? Promise.resolve();
+  const run = previous.then(fn, fn);
+  stateLocks.set(cwd, run.catch(() => undefined));
+  return run;
+}
+
 export class CliService {
   cwd: string;
   actor: string;
@@ -157,6 +166,15 @@ export class CliService {
   async writeState(state: CliState) {
     await mkdir(dirname(this.statePath()), { recursive: true });
     await writeAtomic(this.statePath(), `${JSON.stringify(state, null, 2)}\n`);
+  }
+
+  async updateState<T>(mutate: (state: CliState) => T | Promise<T>): Promise<T> {
+    return withStateLock(this.cwd, async () => {
+      const state = await this.readState();
+      const result = await mutate(state);
+      await this.writeState(state);
+      return result;
+    });
   }
 
   async appendLog(entry: Record<string, unknown>) {
@@ -328,14 +346,17 @@ export class CliService {
     const canvas: CanvasFile = { toonflowCanvas: true, nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
     const text = `${JSON.stringify(canvas, null, 2)}\n`;
     await writeAtomic(path, text);
-    const state = await this.readState();
-    state.settings[id] = { ...(state.settings[id] ?? {}), route: flag(args, "route") ?? "ai-drama" };
-    await this.writeState(state);
+    await this.updateState(state => {
+      state.settings[id] = { ...(state.settings[id] ?? {}), route: flag(args, "route") ?? "ai-drama" };
+    });
     return { id, name: title, created: true, revision: hashText(text) };
   }
 
   async commandCanvasSettings(args: Args) {
-    const state = await this.readState();
+    return this.updateState(async state => this.applyCanvasSettings(state, args));
+  }
+
+  async applyCanvasSettings(state: CliState, args: Args) {
     const canvasId = flag(args, "canvas") ?? "_workspace";
     const current = { ...(state.settings[canvasId] ?? {}) };
     for (const name of ["style", "ratio", "route", "palette"]) {
@@ -346,9 +367,14 @@ export class CliService {
     state.settings[canvasId] = current;
     const budgetCredits = flag(args, "budget-credits");
     const budgetRh = flag(args, "budget-rh");
-    if (budgetCredits !== undefined) state.budgets.credits = Number(budgetCredits);
-    if (budgetRh !== undefined) state.budgets.rhCoins = Number(budgetRh);
-    await this.writeState(state);
+    if (budgetCredits !== undefined) {
+      if (budgetCredits === "none") delete state.budgets.credits;
+      else state.budgets.credits = Number(budgetCredits);
+    }
+    if (budgetRh !== undefined) {
+      if (budgetRh === "none") delete state.budgets.rhCoins;
+      else state.budgets.rhCoins = Number(budgetRh);
+    }
     return { canvas: canvasId, settings: current, budgets: state.budgets, usage: state.usage };
   }
 
@@ -377,6 +403,27 @@ export class CliService {
   }
 
   async commandKeyAssign(args: Args) {
+    const manualId = flag(args, "id");
+    const manualKey = flag(args, "key");
+    if (manualId || manualKey) {
+      if (!manualId || !manualKey) {
+        throw new CliError("PARAM_INVALID", "手动补 key 须同时给 --id 与 --key", "未扣费；先 canvas get 看无 key 节点 id，再 key assign --id <id> --key <key>", 2, true);
+      }
+      const refs = await this.listCanvasRefs();
+      const wantedCanvas = flag(args, "canvas");
+      const hits = this.allNodes(refs).filter(item => item.node.id === manualId && (!wantedCanvas || item.canvas.name === wantedCanvas || item.canvas.id === wantedCanvas));
+      if (!hits.length) throw new CliError("TARGET_NOT_FOUND", `找不到节点 id：${manualId}`, "未扣费；先 canvas get 看无 key 清单", 2, true);
+      if (hits.length > 1) throw new CliError("PARAM_INVALID", `节点 id 在多个画布重复：${manualId}`, "未扣费；加 --canvas 指定画布", 2, true);
+      const item = hits[0]!;
+      const taken = this.allNodes(refs).find(entry => entry.key === manualKey && entry.node.id !== manualId);
+      if (taken) throw new CliError("PARAM_INVALID", `key 已被占用：${manualKey}（${taken.canvas.name} ${nodeLabel(taken.node)}）`, "未扣费；换一个 key", 2, true);
+      const previousKey = item.key || null;
+      if (!hasFlag(args, "dry-run")) {
+        item.node.data = { ...item.node.data, cliKey: manualKey };
+        await this.writeCanvas(item.canvas, flag(args, "base-revision"));
+      }
+      return { dryRun: hasFlag(args, "dry-run"), assigned: 1, canvas: item.canvas.name, id: manualId, label: nodeLabel(item.node), previousKey, key: manualKey };
+    }
     const refs = await this.listCanvasRefs();
     const taken = new Set(this.allNodes(refs).map(item => item.key).filter(Boolean));
     const plan: { canvas: string; id: string; label: string; key: string | null; conflict?: boolean }[] = [];
@@ -618,8 +665,7 @@ export class CliService {
     }
     const result = { dryRun, batchId: batchId ?? null, lines: lines.length, results, warnings, canvases: [...changed].map(ref => ref.name) };
     if (batchId && !dryRun) {
-      state.batches[batchId] = result;
-      await this.writeState(state);
+      await this.updateState(current => { current.batches[batchId] = result; });
     }
     return result;
   }
@@ -664,6 +710,13 @@ export class CliService {
       });
       changed.add(target!.canvas);
     }
+    // 引用声明记在目标节点 cliRefs 上，edge sync 据此补边/校验顺序（同画布也记）。
+    const declarations = Array.isArray(target!.node.data?.cliRefs) ? [...target!.node.data.cliRefs] : [];
+    const declaration = { fromKey, refKey: referenceNode.key, refOrder, policy };
+    const existingIndex = declarations.findIndex((entry: any) => entry.fromKey === fromKey);
+    if (existingIndex >= 0) declarations[existingIndex] = declaration;
+    else declarations.push(declaration);
+    target!.node.data = { ...target!.node.data, cliRefs: declarations };
     // referenceOrder 与 {{ref N}} 对应：按 refOrder 排序写入目标节点
     const orderEntries = target!.canvas.canvas.edges
       .filter(edge => edge.target === target!.node.id && edge.targetHandle === "in")
@@ -703,7 +756,7 @@ export class CliService {
         const currentVersion = hashText(JSON.stringify(sourceOutputs));
         return {
           key: item.key, from: cliRef.fromKey, policy: cliRef.policy, refOrder: cliRef.refOrder,
-          stale: cliRef.policy === "pin" && currentVersion !== cliRef.mainVersion,
+          stale: currentVersion !== cliRef.mainVersion,
           sourceExists: !!source,
         };
       }),
@@ -714,26 +767,103 @@ export class CliService {
     const refs = await this.listCanvasRefs();
     const wanted = flag(args, "canvas");
     const selected = wanted ? [this.pickCanvas(refs, args)] : refs;
+    const dryRun = hasFlag(args, "dry-run");
+    const byKey = new Map(this.allNodes(refs).filter(item => item.key).map(item => [item.key, item]));
     const report: any[] = [];
     for (const ref of selected) {
       const nodeIds = new Set(ref.canvas.nodes.map(node => node.id));
       const before = ref.canvas.edges.length;
-      const valid = ref.canvas.edges.filter(edge => nodeIds.has(edge.source) && nodeIds.has(edge.target));
-      const removed = before - valid.length;
+      let edges = ref.canvas.edges.filter(edge => nodeIds.has(edge.source) && nodeIds.has(edge.target));
+      const removed = before - edges.length;
+      const added: string[] = [];
+      const refreshed: string[] = [];
       const orderIssues: string[] = [];
+      let changed = removed > 0;
       for (const node of ref.canvas.nodes) {
+        let declarations = Array.isArray(node.data?.cliRefs) ? node.data.cliRefs : [];
+        if (!declarations.length) {
+          const incomingEdges = edges.filter(edge => edge.target === node.id && edge.targetHandle === "in");
+          const derived = incomingEdges.map((edge, index) => {
+            const sourceNode = ref.canvas.nodes.find(entry => entry.id === edge.source);
+            const sourceKey = sourceNode ? nodeKey(sourceNode) : "";
+            const fromKey = sourceNode?.data?.cliRef?.fromKey ?? sourceKey;
+            return sourceKey && fromKey ? { fromKey, refKey: sourceKey, refOrder: Number(sourceNode?.data?.cliRef?.refOrder ?? index + 1), policy: sourceNode?.data?.cliRef?.policy ?? "follow" } : null;
+          }).filter(Boolean);
+          if (derived.length) {
+            declarations = derived;
+            if (!dryRun) { node.data = { ...node.data, cliRefs: declarations }; changed = true; }
+          }
+        }
+        for (const declaration of declarations) {
+          const reference = byKey.get(declaration.refKey);
+          const source = byKey.get(declaration.fromKey);
+          if (!reference || reference.canvas.id !== ref.id) {
+            orderIssues.push(`${nodeKey(node) || node.id} 的引用 ${declaration.fromKey} 无同画布引用节点（先 ref create）`);
+            continue;
+          }
+          // follow 引用跟随母版最新主图：版本变了刷新 outputs。
+          if (declaration.policy !== "pin" && source && reference.node.id !== source.node.id) {
+            const sourceOutputs = source.node.data?.outputs ?? {};
+            const version = hashText(JSON.stringify(sourceOutputs));
+            const cliRef = reference.node.data?.cliRef;
+            if (cliRef && cliRef.mainVersion !== version) {
+              const firstOutput = Object.values(sourceOutputs)[0] as any;
+              if (!dryRun) {
+                reference.node.data = {
+                  ...reference.node.data,
+                  cliRef: { ...cliRef, mainVersion: version, stale: false },
+                  outputs: firstOutput ? { image: firstOutput } : {},
+                };
+              }
+              refreshed.push(reference.key);
+              changed = true;
+            }
+          }
+          const exists = edges.some(edge => edge.source === reference.node.id && edge.target === node.id && edge.targetHandle === "in");
+          if (!exists) {
+            if (!dryRun) {
+              edges = [...edges, {
+                id: randomUUID(), source: reference.node.id, target: node.id,
+                sourceHandle: "image", targetHandle: "in",
+              }];
+            }
+            added.push(`${declaration.refKey} -> ${nodeKey(node) || node.id}`);
+            changed = true;
+          }
+        }
+        // referenceOrder 按 refOrder 重建，与 {{ref N}} 对应。
+        if (declarations.length && !dryRun) {
+          const orderEntries = edges
+            .filter(edge => edge.target === node.id && edge.targetHandle === "in")
+            .map(edge => {
+              const declaration = declarations.find((entry: any) => byKey.get(entry.refKey)?.node.id === edge.source);
+              return { edge, order: Number(declaration?.refOrder ?? 99) };
+            })
+            .sort((left, right) => left.order - right.order)
+            .map(({ edge }) => encodeURIComponent(JSON.stringify([edge.source, edge.sourceHandle])));
+          const current = JSON.stringify((node.data?.referenceOrder as any)?.in ?? []);
+          if (current !== JSON.stringify(orderEntries)) {
+            node.data = { ...node.data, referenceOrder: { ...((node.data?.referenceOrder as object) ?? {}), in: orderEntries } };
+            changed = true;
+          }
+        }
         const prompt = String(node.data?.prompt ?? "");
         const markers = [...prompt.matchAll(/\{\{ref (\d+)\}\}/g)].map(match => Number(match[1]));
-        const incoming = valid.filter(edge => edge.target === node.id && edge.targetHandle === "in").length;
+        const incoming = edges.filter(edge => edge.target === node.id && edge.targetHandle === "in").length
+          + (dryRun ? added.filter(entry => entry.endsWith(`-> ${nodeKey(node) || node.id}`)).length : 0);
         for (const marker of markers) if (marker > incoming) orderIssues.push(`${nodeKey(node) || node.id} 的 {{ref ${marker}}} 无对应入边（入边 ${incoming}）`);
+        const orders = declarations.map((entry: any) => Number(entry.refOrder)).sort((a: number, b: number) => a - b);
+        orders.forEach((order: number, index: number) => {
+          if (order !== index + 1) orderIssues.push(`${nodeKey(node) || node.id} refOrder 不连续：${orders.join("/")}`);
+        });
       }
-      if (!hasFlag(args, "dry-run") && removed) {
-        ref.canvas.edges = valid;
+      if (!dryRun && changed) {
+        ref.canvas.edges = edges;
         await this.writeCanvas(ref);
       }
-      report.push({ canvas: ref.name, edges: before, removedStale: removed, orderIssues });
+      report.push({ canvas: ref.name, edges: before, removedStale: removed, added, refreshed, orderIssues });
     }
-    return { dryRun: hasFlag(args, "dry-run"), report };
+    return { dryRun, report };
   }
 
   pendingItems(refs: CanvasRef[], args: Args): NodeRef[] {
@@ -782,40 +912,63 @@ export class CliService {
     const totals: Record<string, number> = {};
     for (const item of items) {
       const price = await this.priceOf(item);
-      if (price.amount !== null) totals[price.currency] = (totals[price.currency] ?? 0) + price.amount;
+      let invalid: string | null = null;
+      try {
+        await this.validateRunItem(item, args);
+      } catch (error) {
+        invalid = error instanceof Error ? error.message : String(error);
+      }
+      if (!invalid && price.amount !== null) totals[price.currency] = (totals[price.currency] ?? 0) + price.amount;
       lines.push({
         key: item.key, canvas: item.canvas.name, type: generationTypes[item.node.type ?? ""],
         model: price.modelId ? `${price.providerId}/${price.modelId}` : null,
-        amount: price.amount, currency: price.currency, unknown: price.amount === null,
+        amount: invalid ? null : price.amount, currency: price.currency, unknown: !invalid && price.amount === null,
+        invalid,
+        effective: {
+          ratio: item.node.data?.ratio || "16:9",
+          ...(generationTypes[item.node.type ?? ""] === "image" ? { size: item.node.data?.size || "2K" } : {}),
+          ...(generationTypes[item.node.type ?? ""] === "video" ? {
+            duration: Number(item.node.data?.duration ?? 0) || null,
+            resolution: item.node.data?.resolution || null,
+            incomingRefs: this.incomingEdges(item.canvas, item.node.id).length,
+          } : {}),
+        },
         configHash: configHash(item.node),
       });
     }
-    const state = await this.readState();
     const quoteToken = `q_${randomUUID().slice(0, 8)}`;
-    state.quotes[quoteToken] = {
-      keys: lines.map(line => line.key), hashes: Object.fromEntries(lines.map(line => [line.key, line.configHash])),
-      totals, unknownCount: lines.filter(line => line.unknown).length, approved: false, createdAt: new Date().toISOString(), actor: this.actor,
-    };
-    await this.writeState(state);
+    const invalidCount = lines.filter(line => line.invalid).length;
+    const state = await this.updateState(current => {
+      current.quotes[quoteToken] = {
+        keys: lines.map(line => line.key), hashes: Object.fromEntries(lines.map(line => [line.key, line.configHash])),
+        totals, amounts: Object.fromEntries(lines.map(line => [line.key, { amount: line.amount, currency: line.currency }])),
+        unknownCount: lines.filter(line => line.unknown).length, invalidCount,
+        approved: false, createdAt: new Date().toISOString(), actor: this.actor,
+      };
+      return current;
+    });
     return {
       items: lines, totals,
       unknownCount: lines.filter(line => line.unknown).length,
+      invalidCount,
       budgets: state.budgets, usage: state.usage,
       quoteToken, approved: false,
-      hint: "报价两轮：本轮只报价不提交；批准后 credit approve <token>，再 node run --quote-token <token>",
+      hint: invalidCount
+        ? "有节点参数无效（见 items.invalid），改参后重新 estimate；报价两轮：批准后 credit approve <token>，再 node run"
+        : "报价两轮：本轮只报价不提交；批准后 credit approve <token>，再 node run --quote-token <token>",
     };
   }
 
   async commandApprove(args: Args) {
     const token = args.positional[0] ?? flag(args, "quote-token");
-    const state = await this.readState();
-    const quote = token ? state.quotes[token] : undefined;
-    if (!quote) throw new CliError("QUOTE_STALE", "报价不存在或已失效", "未扣费；重新 credit estimate 报价", 3, true);
-    quote.approved = true;
-    quote.approvedAt = new Date().toISOString();
-    quote.approvedBy = this.actor;
-    await this.writeState(state);
-    return { quoteToken: token, approved: true, keys: quote.keys, totals: quote.totals };
+    return this.updateState(state => {
+      const quote = token ? state.quotes[token] : undefined;
+      if (!quote) throw new CliError("QUOTE_STALE", "报价不存在或已失效", "未扣费；重新 credit estimate 报价", 3, true);
+      quote.approved = true;
+      quote.approvedAt = new Date().toISOString();
+      quote.approvedBy = this.actor;
+      return { quoteToken: token, approved: true, keys: quote.keys, totals: quote.totals, invalidCount: quote.invalidCount ?? 0 };
+    });
   }
 
   async validateRunItem(item: NodeRef, args: Args) {
@@ -841,13 +994,13 @@ export class CliService {
       if (model?.durationResolutionMap?.length) {
         const durations = [...new Set(model.durationResolutionMap.flatMap((row: any) => row.duration))] as number[];
         const duration = Number(item.node.data?.duration ?? 0);
-        if (duration && !durations.includes(duration)) {
+        if (!durations.includes(duration)) {
           throw new CliError("PARAM_INVALID", `${item.key} 时长 ${duration}s 超出模型能力（可选 ${durations.join("/")}）`,
             "未扣费；改时长后重新报价；model describe 查能力", 2, true);
         }
         const resolutions = [...new Set(model.durationResolutionMap.flatMap((row: any) => row.resolution))] as string[];
         const resolution = String(item.node.data?.resolution ?? "");
-        if (resolution && !resolutions.includes(resolution)) {
+        if (!resolutions.includes(resolution)) {
           throw new CliError("PARAM_INVALID", `${item.key} 分辨率 ${resolution} 不在模型选项（${resolutions.join("/")}）`,
             "未扣费；改分辨率后重新报价", 2, true);
         }
@@ -875,13 +1028,8 @@ export class CliService {
       }
       await this.validateRunItem(item, args);
     }
-    // 预算单管线：累计用量 + 本次报价 ≤ 各币种上限，任一超限整批拦截
-    for (const [currency, amount] of Object.entries(quote.totals as Record<string, number>)) {
-      const cap = state.budgets[currency];
-      if (cap !== undefined && (state.usage[currency] ?? 0) + amount > cap) {
-        throw new CliError("BUDGET_EXCEEDED", `${currency} 预算超限：已用 ${state.usage[currency] ?? 0} + 本次 ${amount} > 上限 ${cap}`,
-          "未扣费；调高上限需 song 批准（canvas settings --budget-credits），或缩小范围重新报价", 4, false);
-      }
+    if ((quote as any).invalidCount > 0) {
+      throw new CliError("PARAM_INVALID", `报价含 ${(quote as any).invalidCount} 项参数无效节点`, "未扣费；看 estimate 的 items.invalid 改参后重新报价", 2, true);
     }
     if ((quote as any).unknownCount > 0 && !hasFlag(args, "allow-unknown-price")) {
       throw new CliError("QUOTE_STALE", `报价含 ${(quote as any).unknownCount} 项无法估价, 预算无法核对`,
@@ -898,8 +1046,33 @@ export class CliService {
       return true;
     });
     const skipped = items.filter(item => !runnable.includes(item)).map(item => item.key);
+    // 预算/记账只算真正提交的节点（跳过的 running/已成功不重复计）。
+    const runnableTotals: Record<string, number> = {};
+    for (const item of runnable) {
+      const entry = (quote as any).amounts?.[item.key];
+      if (entry && typeof entry.amount === "number") runnableTotals[entry.currency] = (runnableTotals[entry.currency] ?? 0) + entry.amount;
+    }
+    const effectiveTotals: Record<string, number> = Object.keys(runnableTotals).length || !runnable.length ? runnableTotals : quote.totals;
+    for (const [currency, amount] of Object.entries(effectiveTotals as Record<string, number>)) {
+      const cap = state.budgets[currency];
+      if (cap !== undefined && (state.usage[currency] ?? 0) + amount > cap) {
+        throw new CliError("BUDGET_EXCEEDED", `${currency} 预算超限：已用 ${state.usage[currency] ?? 0} + 本次 ${amount} > 上限 ${cap}`,
+          "未扣费；调高上限需 song 批准（canvas settings --budget-credits），或缩小范围重新报价", 4, false);
+      }
+    }
+    // quote 原子消费：并发同 token 只有一个能进入提交。
+    const consumed = await this.updateState(current => {
+      const currentQuote = current.quotes[token!];
+      if (!currentQuote || currentQuote.consumedAt) return false;
+      currentQuote.consumedAt = new Date().toISOString();
+      return true;
+    });
+    if (!consumed) {
+      throw new CliError("QUOTE_STALE", "报价已被消费（防重复提交）", "未重复扣费；用 node result 续查已提交任务", 3, false);
+    }
     const headless = await createHeadlessCanvasContext(this.cwd, {});
     const submitted: any[] = [];
+    let submitError: unknown = null;
     try {
       for (const item of runnable) {
         const mediaType = generationTypes[item.node.type ?? ""]!;
@@ -911,6 +1084,8 @@ export class CliService {
         submitted.push({ key: item.key, canvas: item.canvas.name, status: result?.status ?? "generating" });
         item.node.data = { ...item.node.data, cliConfigHash: configHash(item.node) };
       }
+    } catch (error) {
+      submitError = error;
     } finally {
       headless.dispose();
     }
@@ -925,18 +1100,37 @@ export class CliService {
       }
       await this.writeCanvas(fresh);
     }
-    for (const [currency, amount] of Object.entries(quote.totals as Record<string, number>)) {
-      state.usage[currency] = (state.usage[currency] ?? 0) + amount;
+    const submittedTotals: Record<string, number> = {};
+    for (const entry of submitted) {
+      const priced = (quote as any).amounts?.[entry.key];
+      if (priced && typeof priced.amount === "number") submittedTotals[priced.currency] = (submittedTotals[priced.currency] ?? 0) + priced.amount;
     }
-    state.runs.push({ at: new Date().toISOString(), actor: this.actor, keys: runnable.map(item => item.key), skipped, totals: quote.totals, quoteToken: token });
-    delete state.quotes[token!];
-    await this.writeState(state);
+    const chargedTotals = Object.keys(submittedTotals).length || !submitted.length ? submittedTotals : effectiveTotals;
+    await this.updateState(current => {
+      for (const [currency, amount] of Object.entries(chargedTotals)) {
+        current.usage[currency] = (current.usage[currency] ?? 0) + amount;
+      }
+      current.runs.push({
+        at: new Date().toISOString(), actor: this.actor,
+        keys: submitted.map(entry => entry.key), skipped, totals: chargedTotals, quoteToken: token,
+        ...(submitError ? { submitError: submitError instanceof Error ? submitError.message : String(submitError) } : {}),
+      });
+      delete current.quotes[token!];
+    });
+    if (submitError) {
+      const message = submitError instanceof Error ? submitError.message : String(submitError);
+      if (submitted.length) {
+        throw new CliError("SUBMISSION_UNKNOWN", `已提交 ${submitted.length} 个后出错：${message}`,
+          "已提交部分可能已扣费；只用 node result 续查，绝不重提", 6, false, true, { submitted });
+      }
+      throw new CliError("SUBMIT_REJECTED", `提交被拒绝：${message}`, "未扣费；改参后重新 estimate+approve", 5, true, false);
+    }
     const waitSeconds = Number(flag(args, "wait") ?? 0) || 0;
     if (waitSeconds > 0) {
       const result = await this.commandResult(parseArgs(["--key", items.map(item => item.key).join(","), "--wait", String(waitSeconds)]));
-      return { submitted, totals: quote.totals, result };
+      return { submitted, totals: chargedTotals, result };
     }
-    return { submitted, skipped, totals: quote.totals, hint: "用 node result --key <key> 续查，只查不重提" };
+    return { submitted, skipped, totals: chargedTotals, hint: "用 node result --key <key> 续查，只查不重提" };
   }
 
   async commandResult(args: Args) {
@@ -959,10 +1153,15 @@ export class CliService {
             name: "nodeTools",
             args: { canvasId: item.canvas.id, nodeId: item.node.id, name: "node:getGenerationStatus", args: {} },
           }) as any;
-          if (status?.status === "running" || status?.status === "generating") running++;
+          if (["running", "generating", "unknown", "submitting"].includes(String(status?.status))) running++;
           results.push({ key: item.key, canvas: item.canvas.name, ...status });
         }
         if (!running || Date.now() >= deadline) {
+          const unknown = results.filter(entry => ["unknown", "submitting"].includes(String(entry.status)) || ["unknown", "submitting"].includes(String(entry.task?.state)));
+          if (unknown.length && Date.now() >= deadline) {
+            throw new CliError("SUBMISSION_UNKNOWN", `${unknown.map(entry => entry.key).join("、")} 提交结果不明`,
+              "可能已扣费；只用 node result 续查，绝不重提", 6, false, true, { results });
+          }
           return { results, running, hint: running ? "仍在生成，稍后 node result 续查，绝不重提" : "全部终态" };
         }
         await new Promise(resolveDelay => setTimeout(resolveDelay, 5000));
@@ -1025,25 +1224,25 @@ export class CliService {
       return { title: optionTitle, description: description ?? "", recommended: mark === "recommended" };
     });
     if (options.length < 2) throw new CliError("PARAM_INVALID", "决策卡片至少两个 --option", "未扣费；格式 --option \"标题|说明|recommended\"", 2, true);
-    const state = await this.readState();
     const id = `d_${randomUUID().slice(0, 8)}`;
-    state.decisions[id] = { id, title, options, choice: null, createdAt: new Date().toISOString(), actor: this.actor };
-    await this.writeState(state);
-    return state.decisions[id];
+    return this.updateState(state => {
+      state.decisions[id] = { id, title, options, choice: null, createdAt: new Date().toISOString(), actor: this.actor };
+      return state.decisions[id];
+    });
   }
 
   async commandDecisionResolve(args: Args) {
     const id = args.positional[0];
-    const state = await this.readState();
-    const decision = id ? state.decisions[id] : undefined;
-    if (!decision) throw new CliError("TARGET_NOT_FOUND", `决策不存在：${id}`, "未扣费；log list 查 decision create 记录", 2, true);
-    const choice = Number(flag(args, "choice") ?? 0);
-    if (!decision.options[choice - 1]) throw new CliError("PARAM_INVALID", `选项序号无效：${choice}`, "未扣费；--choice 从 1 开始", 2, true);
-    decision.choice = choice;
-    decision.resolvedAt = new Date().toISOString();
-    decision.resolvedBy = this.actor;
-    await this.writeState(state);
-    return decision;
+    return this.updateState(state => {
+      const decision = id ? state.decisions[id] : undefined;
+      if (!decision) throw new CliError("TARGET_NOT_FOUND", `决策不存在：${id}`, "未扣费；log list 查 decision create 记录", 2, true);
+      const choice = Number(flag(args, "choice") ?? 0);
+      if (!decision.options[choice - 1]) throw new CliError("PARAM_INVALID", `选项序号无效：${choice}`, "未扣费；--choice 从 1 开始", 2, true);
+      decision.choice = choice;
+      decision.resolvedAt = new Date().toISOString();
+      decision.resolvedBy = this.actor;
+      return decision;
+    });
   }
 
   async readLog(): Promise<any[]> {
@@ -1157,7 +1356,16 @@ export class CliService {
           status: "error", data: null,
           error: { code: error.code, message: error.message, hint: error.hint, details: error.details, retryable: error.retryable, submitted: error.submitted },
           context: { command: commandName, invocationId, workspace: this.cwd, actor: this.actor },
-          nextActions: [], exitCode: error.exitCode,
+          nextActions: error.code === "SUBMISSION_UNKNOWN" || error.code === "GUARD_RUNNING"
+            ? [{ argv: ["node", "result", "--all-running"], reason: "只查不重提" }]
+            : error.code === "QUOTE_STALE"
+              ? [{ argv: ["credit", "estimate", "--all-pending"], reason: "重新报价" }]
+              : error.code === "NO_REFERENCE"
+                ? [{ argv: ["ref", "create", "--from", "<资产key>", "--to", "<镜头key>"], reason: "先连资产图参考" }]
+                : error.code === "TARGET_NOT_FOUND"
+                  ? [{ argv: ["canvas", "get"], reason: "看全部 key" }]
+                  : [],
+          exitCode: error.exitCode,
         };
       } else {
         const message = error instanceof Error ? error.message : String(error);
@@ -1181,8 +1389,47 @@ export class CliService {
     return {
       status: "success", data, error: null,
       context: { command, invocationId, workspace: this.cwd, actor: this.actor },
-      nextActions: [], exitCode: 0,
+      nextActions: this.nextActionsFor(command, data), exitCode: 0,
     };
+  }
+
+  nextActionsFor(command: string, data: any): CliEnvelope["nextActions"] {
+    switch (command) {
+      case "canvas get": {
+        const noKey = (data?.canvases ?? []).reduce((sum: number, canvas: any) => sum + (canvas.noKey?.length ?? 0), 0);
+        return noKey
+          ? [{ argv: ["key", "assign", "--auto", "--dry-run"], reason: `${noKey} 个节点无 key，先预览补 key` }]
+          : [{ argv: ["credit", "estimate", "--all-pending"], reason: "key 已清零，可报价待生成节点" }];
+      }
+      case "key assign":
+        return data?.unassigned?.length
+          ? [{ argv: ["canvas", "get"], reason: "仍有未分配节点，看 noKey 清单后 key assign --id <id> --key <key> 手动补" }]
+          : [{ argv: ["canvas", "get"], reason: "回读验证 key 清零" }];
+      case "batch":
+        return data?.dryRun
+          ? [{ argv: ["batch"], reason: "dry-run 通过，去掉 --dry-run 真跑同一 batch" }]
+          : [{ argv: ["credit", "estimate", "--all-pending"], reason: "节点已建，报价待生成范围" }];
+      case "credit estimate":
+        return data?.quoteToken
+          ? [{ argv: ["credit", "approve", data.quoteToken], reason: "报价两轮：批准后才能 run", requiresApproval: true }]
+          : [];
+      case "credit approve":
+        return [{ argv: ["node", "run", "--quote-token", data?.quoteToken ?? "<token>"], reason: "已批准，提交生成" }];
+      case "node run":
+        return [{ argv: ["node", "result", "--all-running"], reason: "续查生成结果，只查不重提" }];
+      case "node result":
+        return data?.running
+          ? [{ argv: ["node", "result", "--all-running", "--wait", "480"], reason: "仍在生成，继续续查绝不重提" }]
+          : [{ argv: ["credit", "get"], reason: "全部终态，核对账本用量" }];
+      case "ref create":
+        return [{ argv: ["edge", "sync", "--dry-run"], reason: "校验引用连线与顺序" }];
+      case "edge sync":
+        return [{ argv: ["canvas", "get"], reason: "回读画布全貌" }];
+      case "status":
+        return [{ argv: ["canvas", "list"], reason: "看画布清单" }];
+      default:
+        return [];
+    }
   }
 }
 
@@ -1234,8 +1481,8 @@ export async function assertBrowserGenerationAllowed(
 export async function recordBrowserGenerationUsage(cwd: string, charge: { currency: string; amount: number } | null, label: string) {
   if (!charge) return;
   const service = new CliService(cwd, "human-browser");
-  const state = await service.readState();
-  state.usage[charge.currency] = (state.usage[charge.currency] ?? 0) + charge.amount;
-  state.runs.push({ at: new Date().toISOString(), actor: "human-browser", keys: [label], totals: { [charge.currency]: charge.amount } });
-  await service.writeState(state);
+  await service.updateState(state => {
+    state.usage[charge.currency] = (state.usage[charge.currency] ?? 0) + charge.amount;
+    state.runs.push({ at: new Date().toISOString(), actor: "human-browser", keys: [label], totals: { [charge.currency]: charge.amount } });
+  });
 }
