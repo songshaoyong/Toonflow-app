@@ -297,7 +297,7 @@ export function assetPromptIssues(key: string, prompt: string): string[] {
 // 固定段程序拼装：板式首句/画风摘要/锚点/排除段顺序写死，AI 只填 style 与锚点值。
 export function assembleAssetPrompt(parts: AssetKeyParts, style: string, anchors: Map<string, string>, extra = "") {
   const first = parts.type === "cast"
-    ? "角色定妆板：左侧头肩特写，右侧无头正面、侧面、背面全身三视图，浅灰白无缝背景，均匀漫射光，各全身同比例完整不裁切不重叠"
+    ? "角色定妆板四格横排：第一格头肩特写，第二至四格依次无头正面、侧面、背面全身三视图，三具全身从颈部到脚完整可见同比例，浅灰白无缝背景，均匀漫射光，不裁切不重叠，禁止单人特写占满画面"
     : parts.type === "scene"
       ? "场景主视图：单幅空间全景，前中后景完整，结构清楚，均匀漫射光"
       : "道具参考板：正面、侧面、背面与局部细节四格展示，浅灰白无缝背景，均匀漫射光，完整不裁切";
