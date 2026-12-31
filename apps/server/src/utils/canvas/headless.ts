@@ -804,6 +804,21 @@ export async function createHeadlessCanvasContext(cwd: string, options: { budget
   }
 
   async function ingestGeneratedImage(canvasId: string, nodeId: string, file: { path: string; mimeType: string }, mediaType: "image" | "video" | "audio" = "image") {
+    // 实体资产图（cast/scene/prop 变体）生成后不自动进全局素材库：
+    // QC pass + 选主图记理由后由 CLI asset main/qc verdict 入库为母版，未 QC 不得入库。
+    // 非资产生成保持原自动入库行为。
+    try {
+      const preCanvas = await readCanvas(canvasId);
+      const preNode = findNode(preCanvas, nodeId);
+      const cliKey = typeof preNode.data.cliKey === "string" ? preNode.data.cliKey : "";
+      if (/^(cast|scene|prop)\/[^.@/]+\.[^.@/]+$/.test(cliKey)) {
+        await mutateCanvas(canvasId, target => {
+          const targetNode = findNode(target, nodeId);
+          targetNode.data = { ...targetNode.data, assetLibraryStatus: "待QC+主图后入库（未QC不入库母版）" };
+        });
+        return;
+      }
+    } catch { /* 读不到节点时走原入库路径，下方会显式记录失败 */ }
     try {
       const { path } = await resolveWorkspacePath(cwd, file.path);
       const content = await readFile(path);
