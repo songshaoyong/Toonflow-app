@@ -197,7 +197,7 @@ export class CliService {
     try {
       const currentText = await readFile(path, "utf8").catch(() => "");
       const currentRevision = hashText(currentText);
-      if (baseRevision && currentRevision !== baseRevision) {
+      if (currentRevision !== (baseRevision ?? ref.revision)) {
         throw new CliError("REVISION_CONFLICT", `画布 ${ref.name} 已被修改（当前 revision ${currentRevision}）`,
           "未扣费；可重试：先 canvas get 重读，再带新 revision 重跑", 2, true);
       }
@@ -794,7 +794,7 @@ export class CliService {
     const quoteToken = `q_${randomUUID().slice(0, 8)}`;
     state.quotes[quoteToken] = {
       keys: lines.map(line => line.key), hashes: Object.fromEntries(lines.map(line => [line.key, line.configHash])),
-      totals, approved: false, createdAt: new Date().toISOString(), actor: this.actor,
+      totals, unknownCount: lines.filter(line => line.unknown).length, approved: false, createdAt: new Date().toISOString(), actor: this.actor,
     };
     await this.writeState(state);
     return {
@@ -883,12 +883,25 @@ export class CliService {
           "未扣费；调高上限需 song 批准（canvas settings --budget-credits），或缩小范围重新报价", 4, false);
       }
     }
-    const unknownKeys = items.filter(item => item.key).length && (quote as any).unknownCount > 0;
-    void unknownKeys;
+    if ((quote as any).unknownCount > 0 && !hasFlag(args, "allow-unknown-price")) {
+      throw new CliError("QUOTE_STALE", `报价含 ${(quote as any).unknownCount} 项无法估价, 预算无法核对`,
+        "未扣费; 先给模型补单价, 或外部入口显式 --allow-unknown-price 放行(入日志)", 3, true);
+    }
+    if (this.actor === "canvas-agent" && hasFlag(args, "allow-unknown-price")) {
+      throw new CliError("PERMISSION_DENIED", "画布 agent 无权放行未知价格", "未扣费; 等外部入口放行", 3, false);
+    }
+    const runnable = items.filter(item => {
+      const task = item.node.data?.mediaTask as Record<string, any> | undefined;
+      if (task && ["submitting", "running"].includes(String(task.state))) return false;
+      const outputs = item.node.data?.outputs && typeof item.node.data.outputs === "object" ? item.node.data.outputs : {};
+      if (Object.keys(outputs).length && item.node.data?.cliConfigHash === configHash(item.node)) return false;
+      return true;
+    });
+    const skipped = items.filter(item => !runnable.includes(item)).map(item => item.key);
     const headless = await createHeadlessCanvasContext(this.cwd, {});
     const submitted: any[] = [];
     try {
-      for (const item of items) {
+      for (const item of runnable) {
         const mediaType = generationTypes[item.node.type ?? ""]!;
         const toolName = mediaType === "image" ? "node:generateImage" : mediaType === "video" ? "node:generateVideo" : "node:generateAudio";
         const result = await headless.context.call({
@@ -901,12 +914,12 @@ export class CliService {
     } finally {
       headless.dispose();
     }
-    const changed = new Set(items.map(item => item.canvas));
+    const changed = new Set(runnable.map(item => item.canvas));
     const freshRefs = await this.listCanvasRefs();
     for (const ref of changed) {
       const fresh = freshRefs.find(entry => entry.id === ref.id);
       if (!fresh) continue;
-      for (const item of items.filter(entry => entry.canvas.id === ref.id)) {
+      for (const item of runnable.filter(entry => entry.canvas.id === ref.id)) {
         const node = fresh.canvas.nodes.find(entry => entry.id === item.node.id);
         if (node) node.data = { ...node.data, cliConfigHash: item.node.data.cliConfigHash };
       }
@@ -915,7 +928,7 @@ export class CliService {
     for (const [currency, amount] of Object.entries(quote.totals as Record<string, number>)) {
       state.usage[currency] = (state.usage[currency] ?? 0) + amount;
     }
-    state.runs.push({ at: new Date().toISOString(), actor: this.actor, keys: items.map(item => item.key), totals: quote.totals, quoteToken: token });
+    state.runs.push({ at: new Date().toISOString(), actor: this.actor, keys: runnable.map(item => item.key), skipped, totals: quote.totals, quoteToken: token });
     delete state.quotes[token!];
     await this.writeState(state);
     const waitSeconds = Number(flag(args, "wait") ?? 0) || 0;
@@ -923,7 +936,7 @@ export class CliService {
       const result = await this.commandResult(parseArgs(["--key", items.map(item => item.key).join(","), "--wait", String(waitSeconds)]));
       return { submitted, totals: quote.totals, result };
     }
-    return { submitted, totals: quote.totals, hint: "用 node result --key <key> 续查，只查不重提" };
+    return { submitted, skipped, totals: quote.totals, hint: "用 node result --key <key> 续查，只查不重提" };
   }
 
   async commandResult(args: Args) {
@@ -1057,6 +1070,14 @@ export class CliService {
         }
         const args = parseArgs(found.rest);
         const path = found.command.path.join(" ");
+        // 权限分级: 同一个CLI不等于同一权限。批准报价/调预算/决策拍板只有外部真人入口,
+        // 画布agent不能自批自涨(设计: agent无权调高自己上限、报价两轮关口)。
+        if (this.actor === "canvas-agent" && ["credit approve", "decision resolve"].includes(path)) {
+          throw new CliError("PERMISSION_DENIED", `画布 agent 无权执行 ${path}`, "未扣费; 等 song/外部入口批准后再继续", 3, false);
+        }
+        if (this.actor === "canvas-agent" && path === "canvas settings" && (hasFlag(args, "budget-credits") || hasFlag(args, "budget-rh"))) {
+          throw new CliError("PERMISSION_DENIED", "画布 agent 无权调高预算上限", "未扣费; 预算由 song/外部入口设置", 3, false);
+        }
         let data: unknown;
         switch (path) {
           case "status": data = await this.commandStatus(); break;
