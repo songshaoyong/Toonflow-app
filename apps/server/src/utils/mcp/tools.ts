@@ -1,7 +1,7 @@
 import { resolveRequestLocale, runWithLocale, t } from "@/lib/i18n";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Request } from "express";
-import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { realpath, stat, mkdir, readdir, readFile } from "@toonflow/file";
 import { z } from "zod";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -14,11 +14,10 @@ import conf from "@/utils/conf";
 import { callControl, getConnection, listConnections } from "@/utils/mcp/control";
 import { appOperations, runAppOperation, type InstallDetails } from "@/utils/mcp/operations";
 import { listTools } from "@/utils/plugins/tools";
-import { runPluginDevelopment } from "@/utils/plugins/development";
-import { installMarketPlugin, installMarketPluginSchema, resolveMarketPlugin, searchPluginMarket, searchPluginMarketSchema } from "@/lib/pluginMarket";
+import { searchPluginMarket, searchPluginMarketSchema } from "@/lib/pluginMarket";
 import { cloudStorageRoot } from "@/utils/storage";
 import { isLocalHostRequest } from "@/utils/workspace";
-import { isWithin, lockWorkspaceFiles, protectWorkspaceRoot, renameWorkspaceFile, removeWorkspaceFile, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
+import { isWithin, resolveWorkspacePath } from "@/utils/workspace/files";
 import { getRuntimePlatform } from "@/lib/platform";
 import { thinkingLevels } from "@/lib/modelReasoning";
 
@@ -105,16 +104,14 @@ const uiSchemas = {
   switchPanel: z.strictObject({ panel: z.enum(["canvas", "document"]) }),
   getDocument: z.strictObject({}),
   openDocument: z.strictObject({ path: z.string().max(4096).optional(), canvasPath: z.string().max(4096).optional(), nodeId: z.string().max(256).optional(), handleId: z.string().max(256).optional() }),
-  writeDocument: z.strictObject({ text: z.string().max(10_000_000), expectedText: z.string().max(10_000_000) }),
   getSettings: z.strictObject({}),
   updateSettings: z.strictObject({ patch: z.record(z.string(), z.json()).refine(patch => !["mcp", "stores"].some(key => Object.hasOwn(patch, key)), "不能通过 MCP 修改连接凭证或项目列表") }),
 };
 const uiDescriptions: Record<keyof typeof uiSchemas, string> = {
   openProject: "在目标 Toonflow 页面打开已有工作目录，并等待工作区就绪；操作前获取 getAppState 的 connectionId。",
   switchPanel: "切换工作区的 canvas 画布或 document 文档面板，先保存当前编辑。",
-  getDocument: "读取当前文档内容和选择状态。writeDocument 必须携带本次读取的 text 作为 expectedText。",
+  getDocument: "读取当前文档内容和选择状态（只读；文档写入走界面或 toonflow CLI 事务面，MCP 不提供 writeDocument）。",
   openDocument: "打开工作区中的文档文件(path)，或画布中的文本节点(canvasPath、nodeId，可选handleId)。",
-  writeDocument: "通过文档编辑器保存当前文档；expectedText 必须匹配当前内容，防止覆盖用户新输入。",
   getSettings: "读取页面当前设置，访问凭证脱敏。",
   updateSettings: "合并保存指定顶层设置项，同时更新页面；不修改 mcp 凭证与 stores 项目列表，嵌套设置应先读取再合并。",
 };
@@ -157,16 +154,11 @@ export async function getMcpTools(): Promise<McpTool[]> {
       return { connections: listConnections(), workspaceRoot, ...(pluginError ? { pluginError } : {}) };
     },
   }];
-  tools.push(wrapTool("searchPluginMarket", t`搜索 Toonflow 插件市场，返回可用于申请安装的插件 ID。`, z.toJSONSchema(searchPluginMarketSchema, { io: "input" }), async (args, _target, signal) =>
+  tools.push(wrapTool("searchPluginMarket", t`搜索 Toonflow 插件市场（只读；安装走 Toonflow 界面由用户人工确认，MCP 不提供安装工具）。`, z.toJSONSchema(searchPluginMarketSchema, { io: "input" }), async (args, _target, signal) =>
     searchPluginMarket(args, signal)));
-  tools.push(wrapTool("installMarketPlugin", t`按市场插件 ID 向目标 Toonflow 页面请求安装，用户允许后下载并安装。`, z.toJSONSchema(installMarketPluginSchema), async (args, target, signal) => {
-    const page = await getInstallTarget(target, signal);
-    const plugin = resolveMarketPlugin(args, page.signal);
-    const source = [t`插件市场`, plugin.supplier, plugin.fileName].filter(Boolean).join(" · ");
-    await page.confirm({ name: `${plugin.name} (${plugin.identifier})`, type: plugin.type, version: plugin.version, source });
-    const result = await installMarketPlugin(plugin, page.signal);
-    return { ...result, ...await refreshResources(result, signal) };
-  }));
+  // MCP 对外表面与画布 agent 同口径收敛：installMarketPlugin/writeDocument 不装配
+  // （市场只留搜索、安装走界面人工确认；文档只读），workspaceFiles 只读（见下），
+  // 写/删只走 toonflow CLI 事务面（预算/日志/确认门禁），不留原始写删旁路。
   for (const [name, schema] of Object.entries(uiSchemas)) {
     tools.push(wrapTool(name, uiDescriptions[name as keyof typeof uiSchemas], z.toJSONSchema(schema), async (input, target, signal) => {
       const args = schema.parse(input);
@@ -187,12 +179,6 @@ export async function getMcpTools(): Promise<McpTool[]> {
     if (definition.name === "searchPluginMarket" || definition.name === "installMarketPlugin") continue;
     if (tools.some(tool => tool.name === definition.name)) throw new Error(t`MCP 工具名称重复：${definition.name}`);
     tools.push(wrapTool(definition.name, [definition.description, ...(definition.promptGuidelines ?? [])].join("\n"), definition.parameters, async (args, target, signal) => {
-      if (definition.name === "developPlugin" && localMcpRequest.getStore() && !target.connectionId && !target.canvasId
-        && (args.action === "guide" || (args.action === "build" && target.directory))) {
-        const directory = target.directory ? await resolveDirectory(target.directory) : "";
-        const details = await runPluginDevelopment(directory, args, signal);
-        return { content: [{ type: "text", text: JSON.stringify(details ?? null) }], details };
-      }
       const canvasOperation = canvasOperations.some(operation => operation.name === definition.name);
       const { connection, directory } = await resolveTarget(target, true, canvasOperation);
       if (canvasOperation && definition.name !== "switchCanvas" && target.canvasId && typeof args.canvasId === "string" && target.canvasId !== args.canvasId) throw new Error("target.canvasId 与 args.canvasId 必须指向同一画布");
@@ -212,44 +198,19 @@ export async function getMcpTools(): Promise<McpTool[]> {
     }));
   }
   const fileSchema = z.strictObject({
-    action: z.enum(["list", "mkdir", "rename", "remove", "readBinary", "writeBinary"]), path: z.string().max(4096).default(""),
-    target: z.string().max(4096).optional(), recursive: z.boolean().default(false),
-    base64: z.string().max(28_000_000).base64().optional(), exclusive: z.boolean().default(true),
+    action: z.enum(["list", "readBinary"]), path: z.string().max(4096).default(""),
   });
-  tools.push(wrapTool("workspaceFiles", "列出、创建目录、重命名或删除工作区文件；readBinary/writeBinary通过base64传输不超过20MB的媒体，写入默认不覆盖。文本读写复用已启用的文件工具；打开中的画布或文档必须通过专门工具修改。", z.toJSONSchema(fileSchema, { io: "input" }), async (input, target, signal) => {
+  tools.push(wrapTool("workspaceFiles", "只读列出工作区文件或以 base64 读取不超过20MB的媒体（list/readBinary）；创建/重命名/删除/写入已退役，写删走 toonflow CLI 事务面或界面。", z.toJSONSchema(fileSchema, { io: "input" }), async (input, target, signal) => {
     const args = fileSchema.parse(input);
     const workspaceTool = (await listTools()).find(tool => tool.name === "workspace");
     if (!workspaceTool?.enabled || workspaceTool.loadError) throw new Error("工作区文件工具未启用或加载失败");
-    if (!["list", "readBinary"].includes(args.action) && "readOnly" in workspaceTool.config && workspaceTool.config.readOnly === true) throw new Error("当前工作区文件工具为只读模式");
     const { directory } = await resolveTarget(target);
     const source = await resolveWorkspacePath(directory!, args.path);
     signal.throwIfAborted();
     if (args.action === "list") return (await readdir(source.path, { withFileTypes: true })).filter(item => item.isFile() || item.isDirectory()).map(item => ({ name: item.name, type: item.isDirectory() ? "directory" : "file" }));
-    if (args.action === "readBinary") {
-      const info = await stat(source.path);
-      if (!info.isFile() || info.size > 20 * 1024 * 1024) throw new Error("文件必须是不超过20MB的普通文件");
-      return { path: args.path, base64: (await readFile(source.path, { signal })).toString("base64") };
-    }
-    protectWorkspaceRoot(directory!, source.path);
-    await assertFileNotOpen(directory!, args.path);
-    const destination = args.action === "rename" && args.target ? await resolveWorkspacePath(directory!, args.target) : undefined;
-    if (args.action === "rename" && !destination) throw new Error("重命名需要提供 args.target");
-    if (destination) {
-      protectWorkspaceRoot(directory!, destination.path);
-      destination.path = resolve(dirname(destination.path), basename(resolve(directory!, args.target!)));
-    }
-    const release = lockWorkspaceFiles([source.path, ...(destination ? [destination.path] : [])]);
-    try {
-      if (args.action === "writeBinary") {
-        if (args.base64 === undefined) throw new Error("写入二进制文件需要 base64");
-        const bytes = Buffer.from(args.base64, "base64");
-        if (bytes.length > 20 * 1024 * 1024) throw new Error("文件不能超过20MB");
-        await writeWorkspaceFile(source.path, bytes, args.exclusive);
-      } else if (args.action === "mkdir") await mkdir(source.path);
-      else if (destination) await renameWorkspaceFile(source.path, destination.path);
-      else await removeWorkspaceFile(directory!, source.path, args.recursive);
-    } finally { release(); }
-    return { success: true };
+    const info = await stat(source.path);
+    if (!info.isFile() || info.size > 20 * 1024 * 1024) throw new Error("文件必须是不超过20MB的普通文件");
+    return { path: args.path, base64: (await readFile(source.path, { signal })).toString("base64") };
   }));
   tools.push(wrapTool("listAppOperations", "按需查询插件、媒体供应商、素材库和 Agent 历史管理操作及其参数。先查询 schema，再调用 appOperation。", z.toJSONSchema(z.strictObject({ name: z.string().optional() })), async args => {
     return appOperations.filter(item => !args.name || item.name === args.name).map(({ name, description, parameters, path }) => {

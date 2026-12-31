@@ -1101,11 +1101,24 @@ export class CliService {
   }
 
   pendingItems(refs: CanvasRef[], args: Args): NodeRef[] {
+    // 范围必须显式：--all-pending 才全量，--key 才按 key；无 key 不默认全量
+    // （--all-pending=false 更不能读成全量），estimate 入口先校验 scope。
     const selectors = keySelectors(args);
-    const items = hasFlag(args, "all-pending") || !selectors.length
+    const items = hasFlag(args, "all-pending")
       ? this.allNodes(refs).filter(item => item.key && generationTypes[item.node.type ?? ""] && !this.isRefInstance(item))
       : this.selectNodes(refs, selectors, { generationOnly: true, includeRefs: hasFlag(args, "refs") });
     return items.filter(item => this.isPending(item, hasFlag(args, "force")));
+  }
+
+  // estimate/run 范围口径：--key 与 --all-pending 二选一；两者同给或
+  // estimate 两者都不给（含 --all-pending=false 无 key）一律报错，不猜范围。
+  assertExplicitScope(args: Args, commandLabel: string) {
+    const selectors = keySelectors(args);
+    if (hasFlag(args, "all-pending") && selectors.length) {
+      throw new CliError("PARAM_INVALID", `${commandLabel} --key 与 --all-pending 不能同给（范围二选一）`,
+        "未扣费；按 key 用 --key <key>，全量待生成用 --all-pending", 2, true);
+    }
+    return selectors;
   }
 
   async priceOf(item: NodeRef): Promise<{ amount: number | null; currency: string; providerId: string; modelId: string }> {
@@ -1127,13 +1140,18 @@ export class CliService {
     try {
       const quote = await getMediaPrice(this.cwd, mediaType, request as never);
       const amount = (quote as any)?.totalAmount;
-      return { amount: typeof amount === "number" ? amount : null, currency: currencyOf(identity.providerId), ...identity };
+      return { amount: typeof amount === "number" ? amount : null, currency: currencyOf(identity.providerId, identity.modelId), ...identity };
     } catch {
-      return { amount: null, currency: currencyOf(identity.providerId), ...identity };
+      return { amount: null, currency: currencyOf(identity.providerId, identity.modelId), ...identity };
     }
   }
 
   async commandEstimate(args: Args) {
+    const selectors = this.assertExplicitScope(args, "credit estimate");
+    if (!hasFlag(args, "all-pending") && !selectors.length) {
+      throw new CliError("PARAM_INVALID", "credit estimate 须显式范围：--key <key> 或 --all-pending（无 key 不默认全量，--all-pending=false 不是全量）",
+        "未扣费；例 credit estimate --key cast/ 或 credit estimate --all-pending", 2, true);
+    }
     const refs = await this.listCanvasRefs();
     const items = this.pendingItems(refs, args);
     const lines: any[] = [];
@@ -1253,6 +1271,11 @@ export class CliService {
     const quote = token ? state.quotes[token] : undefined;
     if (!quote) throw new CliError("QUOTE_STALE", "run 必须带有效 quote-token", "未扣费；先 credit estimate 报价、credit approve 批准", 3, true);
     const dryRun = hasFlag(args, "dry-run");
+    const scopeSelectors = this.assertExplicitScope(args, "node run");
+    if (flag(args, "all-pending") === "false" && !scopeSelectors.length) {
+      throw new CliError("PARAM_INVALID", `node run --all-pending=false 无 --key 范围不明（quote 范围=${quote.scope ?? "keys"}，不按全量/清单猜）`,
+        "未扣费；按 key 用 --key <key>，全量用 --all-pending，不带范围开关按 quote 绑定清单", 2, true);
+    }
     if (!quote.approved && !dryRun) throw new CliError("QUOTE_STALE", "报价尚未批准（报价两轮关口）", "未扣费；先 credit approve <token>", 3, true);
     const refs = await this.listCanvasRefs();
     // run --all-pending 清单确认：当前真待生成清单必须与 quote 绑定清单完全一致，
@@ -1304,10 +1327,17 @@ export class CliService {
     const runnable = items.filter(item => this.isPending(item, !!quote.force));
     const skipped = items.filter(item => !runnable.includes(item)).map(item => item.key);
     // 预算/记账只算真正提交的节点（跳过的 running/已成功不重复计）。
+    const currencyForItem = (item: NodeRef, fallback: string) => {
+      const identity = modelIdentity(item.node);
+      return identity ? currencyOf(identity.providerId, identity.modelId) : fallback;
+    };
     const runnableTotals: Record<string, number> = {};
     for (const item of runnable) {
       const entry = (quote as any).amounts?.[item.key];
-      if (entry && typeof entry.amount === "number") runnableTotals[entry.currency] = (runnableTotals[entry.currency] ?? 0) + entry.amount;
+      if (entry && typeof entry.amount === "number") {
+        const currency = currencyForItem(item, entry.currency);
+        runnableTotals[currency] = (runnableTotals[currency] ?? 0) + entry.amount;
+      }
     }
     const effectiveTotals: Record<string, number> = Object.keys(runnableTotals).length || !runnable.length ? runnableTotals : quote.totals;
     for (const [currency, amount] of Object.entries(effectiveTotals as Record<string, number>)) {
@@ -1392,7 +1422,11 @@ export class CliService {
     const submittedTotals: Record<string, number> = {};
     for (const entry of submitted) {
       const priced = (quote as any).amounts?.[entry.key];
-      if (priced && typeof priced.amount === "number") submittedTotals[priced.currency] = (submittedTotals[priced.currency] ?? 0) + priced.amount;
+      const item = runnable.find(candidate => candidate.key === entry.key);
+      if (priced && typeof priced.amount === "number" && item) {
+        const currency = currencyForItem(item, priced.currency);
+        submittedTotals[currency] = (submittedTotals[currency] ?? 0) + priced.amount;
+      }
     }
     const chargedTotals = Object.keys(submittedTotals).length || !submitted.length ? submittedTotals : effectiveTotals;
     await this.updateState(current => {
@@ -1818,7 +1852,7 @@ export class CliService {
         .filter(model => !type || (model as any).type === type)
         .map(model => ({
           providerId: model.providerId, modelId: model.modelId, label: (model as any).label ?? model.modelId,
-          type: (model as any).type ?? null, currency: currencyOf(model.providerId),
+          type: (model as any).type ?? null, currency: currencyOf(model.providerId, model.modelId),
         })),
     };
   }
@@ -1829,7 +1863,7 @@ export class CliService {
     const model = await this.resolveModel(modelId) as any;
     return {
       providerId: model.providerId, modelId: model.modelId, label: model.label ?? model.modelId, type: model.type ?? null,
-      currency: currencyOf(model.providerId),
+      currency: currencyOf(model.providerId, model.modelId),
       imageSizes: model.imageSizes ?? null, imageRatios: model.imageRatios ?? null,
       durationResolutionMap: model.durationResolutionMap ?? null, mode: model.mode ?? null,
       audio: model.audio ?? null,
@@ -2118,7 +2152,11 @@ function safeParseMode(raw: unknown) {
 
 /** 派单登记：服务端在 /api/agent 入口创建 dispatch 记录，预算（三币种）绑 CLI 路径。
  * agent 工具在进程内带 dispatchId 认 canvas-agent 身份；HTTP CLI 入口一律 external-ai，
- * 不再有从未下发过的派单令牌死代码。 */
+ * 不再有从未下发过的派单令牌死代码。
+ * 带预算的派单同时进进程内活跃表：浏览器桥生成（前端节点工具→/ai/media/generate，
+ * 请求本身不带 dispatchId）按工作区绑到活跃派单核对/记账，派单结束即摘除；
+ * 进程重启活跃表自然清空，不留僵尸预算。 */
+const activeDispatches = new Map<string, Map<string, DispatchBudget>>();
 export async function registerDispatch(cwd: string, dispatchId: string, budget?: DispatchBudget) {
   const service = new CliService(cwd, "external-ai", dispatchId);
   await service.updateState(state => {
@@ -2128,6 +2166,11 @@ export async function registerDispatch(cwd: string, dispatchId: string, budget?:
       createdAt: new Date().toISOString(),
     };
   });
+  if (budget) {
+    const byId = activeDispatches.get(cwd) ?? new Map<string, DispatchBudget>();
+    byId.set(dispatchId, budget);
+    activeDispatches.set(cwd, byId);
+  }
   await service.appendLog({
     invocationId: randomUUID(), at: new Date().toISOString(), actor: "external-ai",
     dispatchId, argv: ["agent", "dispatch"], status: "success", exitCode: 0, errorCode: null,
@@ -2135,18 +2178,31 @@ export async function registerDispatch(cwd: string, dispatchId: string, budget?:
   });
 }
 
+export function finishDispatch(cwd: string, dispatchId: string) {
+  const byId = activeDispatches.get(cwd);
+  if (!byId) return;
+  byId.delete(dispatchId);
+  if (!byId.size) activeDispatches.delete(cwd);
+}
+
 export async function executeCli(cwd: string, argv: string[], options: { actor?: string; dispatchId?: string; stdinText?: string } = {}) {
   return new CliService(cwd, options.actor ?? "external-ai", options.dispatchId).execute(argv, options.stdinText ?? "");
 }
 
-/** 浏览器点生成与 CLI 同一预算管线：工作区设了预算上限时，超限/无法估价一律拦截不扣费。 */
+export type BrowserGenerationCharge = { currency: CliCurrency; amount: number; dispatchIds: string[] };
+
+/** 浏览器桥生成与 CLI 同一预算管线：
+ * - 工作区有活跃带预算派单时绑派单预算（未设上限币种按 0、maxCalls 同计，
+ *   多派单并行逐个核对并逐个记账，防并行绕过；期间人工点击也计入派单，fail-closed）；
+ * - 全局 budgets 设了上限同样核对；两者任一在场时无法估价一律拦截不扣费；
+ * - 无派单无全局上限（人工手动生成）放行，能估价则记账进 usage 账本。 */
 export async function assertBrowserGenerationAllowed(
   cwd: string,
   mediaType: "image" | "video" | "audio",
   request: Record<string, unknown>,
   nodeId?: string,
   canvasPath?: string,
-) {
+): Promise<BrowserGenerationCharge | null> {
   const service = new CliService(cwd, "human-browser");
   const state = await service.readState();
   const settings = state.settings[canvasPath ?? "_workspace"] ?? state.settings._workspace ?? {};
@@ -2158,29 +2214,58 @@ export async function assertBrowserGenerationAllowed(
       throw Object.assign(new Error("NO_REFERENCE：视频节点零参考，已拦截（与 CLI 同一门禁）"), { status: 400, code: "NO_REFERENCE" });
     }
   }
-  const currency = currencyOf(String(request.providerId ?? ""));
+  const currency = currencyOf(String(request.providerId ?? ""), String(request.modelId ?? ""));
   const cap = state.budgets[currency];
-  if (cap === undefined) return null;
+  const active = [...(activeDispatches.get(cwd) ?? new Map<string, DispatchBudget>())]
+    .filter(([dispatchId]) => state.dispatches?.[dispatchId]?.budget);
   let amount: number | undefined;
   try {
     const quote = await getMediaPrice(cwd, mediaType, request as never);
     amount = (quote as any)?.totalAmount;
   } catch { amount = undefined; }
   if (amount === undefined) {
-    throw Object.assign(new Error("BUDGET_EXCEEDED：无法估价，不能核对预算上限，已拦截不扣费"), { status: 402, code: "BUDGET_EXCEEDED" });
+    if (cap !== undefined || active.length) {
+      throw Object.assign(new Error("BUDGET_EXCEEDED：无法估价，不能核对预算上限（全局/派单），已拦截不扣费；先给模型补单价或等派单结束"), { status: 402, code: "BUDGET_EXCEEDED" });
+    }
+    return null;
   }
-  if ((state.usage[currency] ?? 0) + amount > cap) {
-    throw Object.assign(new Error(`BUDGET_EXCEEDED：${currency} 已用 ${state.usage[currency] ?? 0} + 本次 ${amount} > 上限 ${cap}，已拦截不扣费`),
+  if (cap !== undefined && (state.usage[currency] ?? 0) + amount > cap) {
+    throw Object.assign(new Error(`BUDGET_EXCEEDED：${currency} 已用 ${state.usage[currency] ?? 0} + 本次 ${amount} > 全局上限 ${cap}，已拦截不扣费`),
       { status: 402, code: "BUDGET_EXCEEDED" });
   }
-  return { currency, amount };
+  for (const [dispatchId, budget] of active) {
+    const record = state.dispatches[dispatchId];
+    const dispatchCap = budget[dispatchBudgetCaps[currency]] ?? 0;
+    const used = record.usedByCurrency?.[currency] ?? (currency === "credits" ? record.usedCredits ?? 0 : 0);
+    if (used + amount > dispatchCap) {
+      throw Object.assign(new Error(`BUDGET_EXCEEDED：派单 ${dispatchId} ${currency} 已用 ${used} + 本次 ${amount} > 派单上限 ${dispatchCap}，已拦截不扣费（浏览器桥生成绑派单预算；RH 模型须派单给 --budget-rh）`),
+        { status: 402, code: "BUDGET_EXCEEDED" });
+    }
+    if (budget.maxCalls !== undefined && (record.usedCalls ?? 0) + 1 > budget.maxCalls) {
+      throw Object.assign(new Error(`BUDGET_EXCEEDED：派单 ${dispatchId} 生成调用已用 ${record.usedCalls ?? 0}，达上限 ${budget.maxCalls}，已拦截不扣费`),
+        { status: 402, code: "BUDGET_EXCEEDED" });
+    }
+  }
+  return { currency, amount, dispatchIds: active.map(([dispatchId]) => dispatchId) };
 }
 
-export async function recordBrowserGenerationUsage(cwd: string, charge: { currency: string; amount: number } | null, label: string) {
+export async function recordBrowserGenerationUsage(cwd: string, charge: BrowserGenerationCharge | null, label: string) {
   if (!charge) return;
   const service = new CliService(cwd, "human-browser");
   await service.updateState(state => {
     state.usage[charge.currency] = (state.usage[charge.currency] ?? 0) + charge.amount;
-    state.runs.push({ at: new Date().toISOString(), actor: "human-browser", keys: [label], totals: { [charge.currency]: charge.amount } });
+    for (const dispatchId of charge.dispatchIds) {
+      const record = state.dispatches?.[dispatchId];
+      if (!record) continue;
+      record.usedByCurrency = { credits: record.usedCredits ?? 0, rhCoins: 0, localSeconds: 0, ...(record.usedByCurrency ?? {}) };
+      record.usedByCurrency[charge.currency] = (record.usedByCurrency[charge.currency] ?? 0) + charge.amount;
+      record.usedCredits = record.usedByCurrency.credits ?? 0;
+      record.usedCalls = (record.usedCalls ?? 0) + 1;
+    }
+    state.runs.push({
+      at: new Date().toISOString(), actor: charge.dispatchIds.length ? "browser-bridge-dispatch" : "human-browser",
+      dispatchId: charge.dispatchIds[0] ?? null, dispatchIds: charge.dispatchIds,
+      keys: [label], totals: { [charge.currency]: charge.amount },
+    });
   });
 }

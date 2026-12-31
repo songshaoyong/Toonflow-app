@@ -1025,9 +1025,10 @@ export async function createHeadlessCanvasContext(cwd: string, options: { budget
       };
     }
 
-    // 派单预算三币种都计：按供应商币种核对对应上限，未设上限的币种按 0（未授权）。
+    // 派单预算三币种都计：币种看模型来源（workflow:/app: = rhCoins，哪怕 provider=jimeng），
+    // 核对对应上限，未设上限的币种按 0（未授权）。
     let estimatedAmount = 0;
-    let estimatedCurrency = currencyOf(choice.providerId);
+    let estimatedCurrency = currencyOf(choice.providerId, choice.modelId);
     if (budget?.maxCalls !== undefined && budgetUsed.calls + 1 > budget.maxCalls) {
       throw new Error(`已达到本次派单的生成调用上限（${budget.maxCalls} 次），已自动停止继续生成`);
     }

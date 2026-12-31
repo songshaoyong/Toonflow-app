@@ -10,7 +10,7 @@ import { thinkingLevels } from "@/lib/modelReasoning";
 import { getAgentModelConfiguration } from "@/agent/runtime/model";
 import { timeZoneSchema } from "@/agent/runtime/schedule";
 import { createHeadlessCanvasContext, isHeadlessCanvasEnabled, promptRequestsCanvas } from "@/utils/canvas/headless";
-import { registerDispatch } from "@/utils/cli/service";
+import { finishDispatch, registerDispatch } from "@/utils/cli/service";
 
 const inputSchema = z.object({
   prompt: z.string().trim(), directory: z.string().min(1),
@@ -58,6 +58,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
     throw Object.assign(new Error("排队或引导需要指定当前任务标识，请刷新对话后重试"), { status: 400 });
   }
   const controller = new AbortController();
+  let dispatchCwd: string | undefined;
   let bridge: ReturnType<typeof u.canvas.createCanvasContext> | undefined;
   let headless: Awaited<ReturnType<typeof createHeadlessCanvasContext>> | undefined;
   let questions: ReturnType<typeof u.question.createQuestionContext> | undefined;
@@ -101,7 +102,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
     };
     // 派单登记：预算绑 CLI 路径（agent 的 toonflow_* 工具调用带 dispatchId，服务端核对上限），
     // agent status/log --dispatch <runId> 可查本次派单全部 CLI 调用与用量。
-    if (options.operation !== "compact") await registerDispatch(cwd, runId, budget);
+    if (options.operation !== "compact") { dispatchCwd = cwd; await registerDispatch(cwd, runId, budget); }
     bridge = canvas ? u.canvas.createCanvasContext(cwd, canvas as CanvasInfo, send, reason => controller.abort(reason)) : undefined;
     questions = u.question.createQuestionContext(cwd, send, stop);
     heartbeat = setInterval(() => {
@@ -114,6 +115,8 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
     // 响应头已发出，报错写进流里，说明与 JSON 报错同一套（文件错误码换成中文，多租户下不带服务端路径）。
     send?.({ type: "error", message: error instanceof Error ? errorFromCause(error).message : translateMessage("Agent 运行失败") });
   } finally {
+    // 派单结束摘除活跃预算绑定：浏览器桥生成只在派单期间绑该派单预算。
+    if (dispatchCwd) finishDispatch(dispatchCwd, runId);
     clearInterval(heartbeat);
     res.off("close", close);
     req.off("aborted", close);

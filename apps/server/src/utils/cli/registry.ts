@@ -29,7 +29,11 @@ export type DispatchBudget = { maxCalls?: number; maxCredits?: number; maxRhCoin
 export const dispatchBudgetCaps: Record<CliCurrency, keyof DispatchBudget> = {
   credits: "maxCredits", rhCoins: "maxRhCoins", localSeconds: "maxLocalSeconds",
 };
-export function currencyOf(providerId: string): CliCurrency {
+export function currencyOf(providerId: string, modelId?: string): CliCurrency {
+  // jimeng 网关同时挂即梦模型与 RunningHub workflow:/app: 模型：币种看模型来源，
+  // workflow:/app: 前缀一律 rhCoins（哪怕 providerId=jimeng），不能只看 providerId
+  // 把 RH 消费记成即梦积分（estimate/预算/账本/派单 usedByCurrency 同此口径）。
+  if (/^(workflow|app):/i.test(modelId ?? "")) return "rhCoins";
   if (providerId === "jimeng") return "credits";
   if (/runninghub|rh/i.test(providerId)) return "rhCoins";
   if (/tela|minimax|local/i.test(providerId)) return "localSeconds";
@@ -61,11 +65,11 @@ export const cliCommands: CliCommand[] = [
   { path: ["edge", "create"], summary: "同画布连线（跨画布用 ref create）", usage: "toonflow edge create --from <key> --to <key> [--dry-run]", flags: { from: v, to: v, canvas: v, "dry-run": b }, write: true },
   { path: ["edge", "delete"], summary: "删同画布连线（--yes 才真删）", usage: "toonflow edge delete --from <key> --to <key> [--dry-run|--yes]", flags: { from: v, to: v, canvas: v, "dry-run": b, yes: b }, write: true },
   { path: ["edge", "sync"], summary: "连线自愈：按引用外键补边、清失效、校验 {{ref N}} 顺序", usage: "toonflow edge sync [--canvas <画布>] [--dry-run]", flags: { canvas: v, "dry-run": b }, write: true },
-  { path: ["credit", "estimate"], summary: "报价：只报真待生成（未生成/配置变更；存量有产物不重报），逐项分币种+quote-token 绑定清单，不扣费", usage: "toonflow credit estimate --key cast/ | --all-pending [--force 重报已生成] [--allow-no-ref]", flags: { key: v, "all-pending": b, force: b, "allow-no-ref": b, refs: b } },
+  { path: ["credit", "estimate"], summary: "报价：只报真待生成（未生成/配置变更；存量有产物不重报），逐项分币种+quote-token 绑定清单，不扣费；范围必须显式 --key 或 --all-pending（二选一，无 key 不默认全量）", usage: "toonflow credit estimate (--key cast/ | --all-pending) [--force 重报已生成] [--allow-no-ref]", flags: { key: v, "all-pending": b, force: b, "allow-no-ref": b, refs: b } },
   { path: ["credit", "approve"], summary: "批准报价（仅外部入口；画布 agent 自批被服务端拒绝）", usage: "toonflow credit approve <quote-token>", flags: { "quote-token": v }, maxPositional: 1, write: true },
   { path: ["credit", "get"], summary: "账本实扣与各币种预算余量", usage: "toonflow credit get" },
   { path: ["credit", "runs"], summary: "生成流水", usage: "toonflow credit runs" },
-  { path: ["node", "run"], summary: "提交生成（须 quote-token 已批准且清单未变，硬门禁校验；--dry-run 只预检不消费报价不扣费）", usage: "toonflow node run --key E01/ --quote-token <t> [--wait 480] [--allow-no-ref] [--dry-run] | node run --all-pending --quote-token <t>", flags: { key: v, "quote-token": v, wait: v, "allow-no-ref": b, "allow-unknown-price": b, "dry-run": b, "all-pending": b, refs: b, out: v }, write: true, spend: true },
+  { path: ["node", "run"], summary: "提交生成（须 quote-token 已批准且清单未变，硬门禁校验；--dry-run 只预检不消费报价不扣费；不带 --key/--all-pending 按 quote 绑定清单，--all-pending=false 无 key 报错防误读）", usage: "toonflow node run (--key E01/ | --all-pending) --quote-token <t> [--wait 480] [--allow-no-ref] [--dry-run]", flags: { key: v, "quote-token": v, wait: v, "allow-no-ref": b, "allow-unknown-price": b, "dry-run": b, "all-pending": b, refs: b, out: v }, write: true, spend: true },
   { path: ["node", "result"], summary: "续查生成结果，只查不重提；--out 把产物复制到工作区目录", usage: "toonflow node result --key E01/ | --all-running [--wait 480] [--out out/E01]", flags: { key: v, "all-running": b, wait: v, out: v, refs: b } },
   { path: ["node", "reset"], summary: "释放卡死节点，绝不重提", usage: "toonflow node reset --key E01/S03", flags: { key: v, refs: b }, write: true },
   { path: ["node", "tool", "list"], summary: "节点函数清单（核心节点，含沙雕节点）", usage: "toonflow node tool list --key cast/敖月.常态", flags: { key: v } },
