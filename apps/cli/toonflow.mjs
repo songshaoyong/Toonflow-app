@@ -9,7 +9,15 @@ const cliVersion = "1.1.0";
 const argv = process.argv.slice(2);
 const jsonMode = argv.includes("-j") || argv.includes("--json") || process.env.TOONFLOW_FORMAT === "json";
 const fullMode = argv.includes("--full");
-const cleanArgv = argv.filter(item => item !== "-j" && item !== "--json");
+// --server/--workspace 是客户端绑定参数，消费后不进服务端 argv（放命令前/后都行）
+const cleanArgv = [];
+for (let index = 0; index < argv.length; index++) {
+  const item = argv[index];
+  if (item === "-j" || item === "--json") continue;
+  if (item === "--server" || item === "--workspace") { index++; continue; }
+  if (item.startsWith("--server=") || item.startsWith("--workspace=")) continue;
+  cleanArgv.push(item);
+}
 
 function findBinding(start = process.cwd()) {
   let dir = resolve(start);
@@ -24,7 +32,7 @@ function findBinding(start = process.cwd()) {
   }
 }
 
-function flagValue(name, args = cleanArgv) {
+function flagValue(name, args = argv) {
   const index = args.indexOf(`--${name}`);
   if (index >= 0) return args[index + 1];
   const inline = args.find(item => item.startsWith(`--${name}=`));

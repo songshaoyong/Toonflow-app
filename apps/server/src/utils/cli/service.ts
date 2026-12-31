@@ -1194,6 +1194,7 @@ export class CliService {
           "未扣费；重新 credit estimate --all-pending 看新清单再批准", 3, true, false, { added, removed });
       }
     }
+    const validationErrors: string[] = [];
     const selectors = keySelectors(args);
     const items = selectors.length
       ? this.selectNodes(refs, selectors, { generationOnly: true, includeRefs: hasFlag(args, "refs") })
@@ -1205,12 +1206,18 @@ export class CliService {
       if (quote.hashes[item.key] !== configHash(item.node)) {
         throw new CliError("QUOTE_STALE", `${item.key} 配置已变，报价失效`, "未扣费；重新 estimate+approve", 3, true);
       }
-      await this.validateRunItem(item, args);
+      if (dryRun) {
+        // dry-run 预检收集问题不拦截，让 AI 一次看全会卡在哪。
+        try { await this.validateRunItem(item, args); }
+        catch (error) { validationErrors.push(error instanceof Error ? error.message : String(error)); }
+      } else {
+        await this.validateRunItem(item, args);
+      }
     }
-    if ((quote as any).invalidCount > 0) {
+    if (!dryRun && (quote as any).invalidCount > 0) {
       throw new CliError("PARAM_INVALID", `报价含 ${(quote as any).invalidCount} 项参数无效节点`, "未扣费；看 estimate 的 items.invalid 改参后重新报价", 2, true);
     }
-    if ((quote as any).unknownCount > 0 && !hasFlag(args, "allow-unknown-price")) {
+    if (!dryRun && (quote as any).unknownCount > 0 && !hasFlag(args, "allow-unknown-price")) {
       throw new CliError("QUOTE_STALE", `报价含 ${(quote as any).unknownCount} 项无法估价, 预算无法核对`,
         "未扣费; 先给模型补单价, 或外部入口显式 --allow-unknown-price 放行(入日志)", 3, true);
     }
@@ -1252,8 +1259,11 @@ export class CliService {
       return {
         dryRun: true, approved: !!quote.approved, manifestHash: quote.manifestHash ?? null,
         wouldSubmit: runnable.map(item => item.key), skipped,
-        totals: effectiveTotals,
-        hint: "dry-run 未消费 quote、未提交、未扣费；批准后去掉 --dry-run 真跑",
+        totals: effectiveTotals, validationErrors,
+        invalidCount: quote.invalidCount ?? 0, unknownCount: quote.unknownCount ?? 0,
+        hint: validationErrors.length || quote.invalidCount
+          ? "dry-run 未提交未扣费；先修 validationErrors/invalid 再真跑"
+          : "dry-run 未消费 quote、未提交、未扣费；批准后去掉 --dry-run 真跑",
       };
     }
     // quote 原子消费：并发同 token 只有一个能进入提交。
