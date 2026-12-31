@@ -2,7 +2,7 @@ import { appendFile, mkdir, readdir, readFile, stat, writeAtomic } from "@toonfl
 import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { copyFile } from "node:fs/promises";
-import { getAssetsDirectory, resolveAssetPath } from "@/utils/assets";
+import { createAssetDirectory, getAssetsDirectory, moveAsset, readAssetFile, removeAsset, resolveAssetPath, writeAssetFile } from "@/utils/assets";
 import { lockWorkspaceFiles, resolveWorkspacePath } from "@/utils/workspace/files";
 import { getMediaPrice, listMediaModels } from "@/utils/media/generation";
 import { createHeadlessCanvasContext, isHeadlessCanvasEnabled } from "@/utils/canvas/headless";
@@ -1331,6 +1331,87 @@ export class CliService {
     return { source: sourcePath, workspacePath: target, size: info.size };
   }
 
+  async commandAssetRead(args: Args) {
+    const path = flag(args, "path");
+    if (!path) throw new CliError("PARAM_INVALID", "asset read 须 --path", "未扣费；先 asset list", 2, true);
+    const file = await readAssetFile(path);
+    const text = /\.(md|txt|json|ya?ml|csv)$/i.test(path) ? Buffer.from(file.content).toString("utf8").slice(0, 20000) : null;
+    return { path: file.path, revision: file.revision, size: file.content.byteLength, text };
+  }
+
+  async assetSourceContent(args: Args): Promise<Uint8Array> {
+    const source = flag(args, "source");
+    const content = flag(args, "content");
+    if (source) {
+      const { path } = await resolveWorkspacePath(this.cwd, source);
+      return readFile(path) as Promise<Uint8Array>;
+    }
+    if (content !== undefined) return Buffer.from(content, "utf8");
+    throw new CliError("PARAM_INVALID", "须 --source <工作区相对文件> 或 --content <文本>", "未扣费", 2, true);
+  }
+
+  async commandAssetCreate(args: Args) {
+    const path = flag(args, "path");
+    if (!path) throw new CliError("PARAM_INVALID", "asset create 须 --path", "未扣费", 2, true);
+    return writeAssetFile(path, await this.assetSourceContent(args));
+  }
+
+  async commandAssetUpdate(args: Args) {
+    const path = flag(args, "path");
+    const revision = flag(args, "revision");
+    if (!path || !revision) throw new CliError("PARAM_INVALID", "asset update 须 --path 与 --revision（先 asset read）", "未扣费", 2, true);
+    return writeAssetFile(path, await this.assetSourceContent(args), revision);
+  }
+
+  async commandAssetMkdir(args: Args) {
+    const path = flag(args, "path");
+    if (!path) throw new CliError("PARAM_INVALID", "asset mkdir 须 --path", "未扣费", 2, true);
+    await createAssetDirectory(path);
+    return { path, created: true };
+  }
+
+  async commandAssetMove(args: Args) {
+    const path = flag(args, "path");
+    const target = flag(args, "target");
+    if (!path || !target) throw new CliError("PARAM_INVALID", "asset move 须 --path 与 --target", "未扣费", 2, true);
+    await moveAsset(path, target);
+    return { path, target };
+  }
+
+  async commandAssetDelete(args: Args) {
+    const path = flag(args, "path");
+    if (!path) throw new CliError("PARAM_INVALID", "asset delete 须 --path", "未扣费", 2, true);
+    if (!hasFlag(args, "yes")) return { dryRun: true, path, hint: "确认删除加 --yes（不可恢复）" };
+    await removeAsset(path);
+    return { path, deleted: true };
+  }
+
+  async commandSkillWrite(args: Args, create: boolean) {
+    const name = args.positional[0] ?? flag(args, "name");
+    const content = flag(args, "content");
+    if (!name || /[\\/]/.test(name) || content === undefined) {
+      throw new CliError("PARAM_INVALID", `skill ${create ? "create" : "update"} 须技能名与 --content`, "未扣费；先 skill list/get", 2, true);
+    }
+    const relPath = flag(args, "path") ?? "SKILL.md";
+    if (relPath.includes("..")) throw new CliError("PARAM_INVALID", "skill path 不能越出技能目录", "未扣费", 2, false);
+    if (relPath === "SKILL.md" && !/^---[\s\S]*?name:\s*\S+[\s\S]*?description:\s*\S+/m.test(content)) {
+      throw new CliError("PARAM_INVALID", "SKILL.md 须含 frontmatter name 与 description", "未扣费", 2, true);
+    }
+    const scope = flag(args, "scope") ?? (create ? "workspace" : undefined);
+    const roots = this.skillRoots().filter(entry => !scope || entry.scope === scope);
+    if (!roots.length) throw new CliError("PARAM_INVALID", `未知 scope：${scope}`, "未扣费；workspace|global", 2, true);
+    for (const { scope: rootScope, root } of roots) {
+      const target = join(root, name, relPath);
+      const exists = await stat(target).catch(() => null);
+      if (create && exists) throw new CliError("PARAM_INVALID", `技能文件已存在：${name}/${relPath}`, "未扣费；改用 skill update", 2, true);
+      if (!create && !exists && roots.length > 1) continue;
+      await mkdir(dirname(target), { recursive: true });
+      await writeAtomic(target, content);
+      return { name, scope: rootScope, path: relPath, hash: hashText(content) };
+    }
+    throw new CliError("TARGET_NOT_FOUND", `技能不存在：${name}`, "未扣费；先 skill list", 2, true);
+  }
+
   skillRoots() {
     const dataDir = process.env.TOONFLOW_DATA_DIR ?? "";
     return [
@@ -1450,6 +1531,9 @@ export class CliService {
         if (this.actor === "canvas-agent" && ["credit approve", "decision resolve"].includes(path)) {
           throw new CliError("PERMISSION_DENIED", `画布 agent 无权执行 ${path}`, "未扣费; 等 song/外部入口批准后再继续", 3, false);
         }
+        if (this.actor === "canvas-agent" && path === "asset delete") {
+          throw new CliError("PERMISSION_DENIED", "画布 agent 无权删除素材", "未扣费; 删除由 song/外部入口执行", 3, false);
+        }
         if (this.actor === "canvas-agent" && path === "canvas settings" && (hasFlag(args, "budget-credits") || hasFlag(args, "budget-rh"))) {
           throw new CliError("PERMISSION_DENIED", "画布 agent 无权调高预算上限", "未扣费; 预算由 song/外部入口设置", 3, false);
         }
@@ -1486,6 +1570,14 @@ export class CliService {
           case "node tool run": data = await this.commandNodeToolRun(args); break;
           case "asset list": data = await this.commandAssetList(args); break;
           case "asset import": data = await this.commandAssetImport(args); break;
+          case "asset read": data = await this.commandAssetRead(args); break;
+          case "asset create": data = await this.commandAssetCreate(args); break;
+          case "asset update": data = await this.commandAssetUpdate(args); break;
+          case "asset mkdir": data = await this.commandAssetMkdir(args); break;
+          case "asset move": data = await this.commandAssetMove(args); break;
+          case "asset delete": data = await this.commandAssetDelete(args); break;
+          case "skill create": data = await this.commandSkillWrite(args, true); break;
+          case "skill update": data = await this.commandSkillWrite(args, false); break;
           case "skill list": data = await this.commandSkillList(); break;
           case "skill get": data = await this.commandSkillGet(args); break;
           case "model list": data = await this.commandModelList(args); break;

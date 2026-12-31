@@ -15,7 +15,7 @@ export function createCliAgentTools(cwd: string): ToolDefinition[] {
   return [...groups.entries()].map(([group, commands]) => {
     const parameters = z.strictObject({
       argv: z.array(z.string()).min(1).max(100)
-        .describe(`完整 argv，不含 toonflow 前缀。可用命令：${commands.map(command => command.usage).join("；")}`),
+        .describe(`完整 argv，第一个元素必须是命令路径（如 ["batch","--batch-id","x"]、["credit","estimate","--key","E01/"]），不含 toonflow 前缀。可用命令：${commands.map(command => command.usage).join("；")}`),
       stdinText: z.string().max(200000).optional().describe("batch 命令的 stdin 文本，每行一条编辑"),
     });
     return {
