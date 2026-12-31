@@ -1,0 +1,1 @@
+{"bin":{"toonflow":"./toonflow.mjs"},"name":"@toonflow/cli","private":true,"scripts":{"typecheck":"node --check toonflow.mjs"},"type":"module"}

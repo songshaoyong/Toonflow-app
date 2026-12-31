@@ -5,6 +5,7 @@ import { validateFields } from "@/lib/middleware";
 import { success, error, errorFromCause } from "@/lib/responseFormat";
 import u from "@/utils";
 import { translateMessage, validationOptions } from "@/lib/i18n";
+import { assertBrowserGenerationAllowed, recordBrowserGenerationUsage } from "@/utils/cli/service";
 
 export default Router().post("/", validateFields({
   directory: z.string().min(1).max(4096), mediaType: z.enum(["image", "video", "audio"]), taskId: z.uuid(),
@@ -17,6 +18,8 @@ export default Router().post("/", validateFields({
     return;
   }
   const cwd = await u.workspace.resolveWorkspace(req, directory);
+  // 浏览器点生成与 CLI 同一预算/零参考门禁：设了预算上限超限拦截不扣费。
+  const cliCharge = await assertBrowserGenerationAllowed(cwd, mediaType, parsed.data as Record<string, unknown>, nodeId, canvasPath);
   const owner = u.multiTenant.requestIdentity(req);
   if (owner) await u.workspace.assertStorageAvailable(req);
   // 多租户：任务登记为执行中之后、请求上游之前再按项目登记核对一次（directory 就是项目编号），期间项目进了回收站就按未提交结束并退还预占。
@@ -24,6 +27,7 @@ export default Router().post("/", validateFields({
   if (taskId) {
     if (req.aborted || res.destroyed) return;
     await u.mediaTasks.start(cwd, taskId, mediaType, parsed.data, { nodeId, canvasPath }, owner, assertProject);
+    await recordBrowserGenerationUsage(cwd, cliCharge, nodeId ?? taskId);
     res.set("Cache-Control", "no-store").json(success({ taskId }));
     return;
   }

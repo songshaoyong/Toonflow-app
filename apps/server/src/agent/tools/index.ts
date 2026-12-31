@@ -31,6 +31,7 @@ import { currentIdentity } from "@/utils/multiTenant/context";
 import { isEnabled as isMultiTenantEnabled } from "@/utils/multiTenant/mode";
 import { requireDirectModelAccess } from "@/utils/ai/platformModels";
 import * as mediaTasks from "@/utils/media/tasks";
+import { createCliAgentTools } from "@/utils/cli/agentTools";
 
 export function createAgentToolContext(cwd: string, config: Record<string, unknown> = {}, canvas?: CanvasContext, question?: QuestionContext, workspaceAvailable = true): ToolContext {
   const actor = currentIdentity();
@@ -215,7 +216,7 @@ const multiTenantBlockedTools = new Set(["pluginDeveloper", "browser", "webFetch
 
 export async function createAgentTools(cwd: string, canvas?: CanvasContext, question?: QuestionContext, includeMcp = true): Promise<ToolDefinition[]> {
   // 多租户下插件由管理员在插件市场统一安装，对话里不提供“自己装插件”的工具，也不接外部 MCP 服务。
-  const tools = isMultiTenantEnabled() ? [] : createPluginMarketTools(question);
+  const tools = [...(isMultiTenantEnabled() ? [] : createPluginMarketTools(question)), ...createCliAgentTools(cwd)];
   const context = createAgentToolContext(cwd, {}, canvas, question);
   type Source = { kind: "node" | "tool" | "mcp"; name: string; revision: string; loadError?: string };
   const batches: { source: Source; definitions: ToolDefinition[] }[] = [];
