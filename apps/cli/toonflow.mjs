@@ -7,8 +7,27 @@ import { randomUUID } from "node:crypto";
 
 const cliVersion = "1.1.0";
 const argv = process.argv.slice(2);
-const jsonMode = argv.includes("-j") || argv.includes("--json") || process.env.TOONFLOW_FORMAT === "json";
-const fullMode = argv.includes("--full");
+
+// bool 开关统一解析（与服务端同一语义）：--json/--json=true 生效，--json=false 不生效，
+// --json=<其他值> 报错；最后一个为准。
+function boolFlagState(name, short) {
+  let state = false;
+  for (const item of argv) {
+    if (item === `--${name}` || (short && item === short)) state = true;
+    else if (item.startsWith(`--${name}=`)) {
+      const value = item.slice(name.length + 3);
+      if (value !== "true" && value !== "false") {
+        console.error(`错误 PARAM_INVALID: --${name} 是开关，只接受 --${name}、--${name}=true 或 --${name}=false（收到 =${value}）`);
+        process.exit(2);
+      }
+      state = value === "true";
+    }
+  }
+  return state;
+}
+const jsonMode = boolFlagState("json", "-j") || process.env.TOONFLOW_FORMAT === "json";
+const fullMode = boolFlagState("full");
+const helpMode = boolFlagState("help", "-h");
 // --server/--workspace 是客户端绑定参数，消费后不进服务端 argv（放命令前/后都行）
 const cleanArgv = [];
 for (let index = 0; index < argv.length; index++) {
@@ -33,10 +52,78 @@ function findBinding(start = process.cwd()) {
 }
 
 function flagValue(name, args = argv) {
-  const index = args.indexOf(`--${name}`);
-  if (index >= 0) return args[index + 1];
-  const inline = args.find(item => item.startsWith(`--${name}=`));
-  return inline ? inline.slice(name.length + 3) : undefined;
+  let value;
+  for (let index = 0; index < args.length; index++) {
+    const item = args[index];
+    if (item === `--${name}`) {
+      const next = args[index + 1];
+      value = next !== undefined && !next.startsWith("--") ? next : undefined;
+    } else if (item.startsWith(`--${name}=`)) {
+      value = item.slice(name.length + 3);
+    }
+  }
+  return value;
+}
+
+function clientError(message) {
+  console.error(`错误 PARAM_INVALID: ${message}`);
+  console.error("未扣费、未执行；跑 toonflow --help 看可用参数");
+  process.exit(2);
+}
+
+// --jq 表达式执行前校验（与服务端同一子集）：非法在发请求/写绑定/上传之前就报错。
+function validateJq() {
+  for (let index = 0; index < argv.length; index++) {
+    const item = argv[index];
+    let expr;
+    if (item === "--jq") expr = argv[index + 1];
+    else if (item.startsWith("--jq=")) expr = item.slice(5);
+    else continue;
+    if (!expr || expr.startsWith("--")) clientError("--jq 缺少值");
+    if (!/^\.[A-Za-z_$][\w$]*(\[\d*\])*(\.[A-Za-z_$][\w$]*(\[\d*\])*)*$/.test(expr)) {
+      clientError(`--jq 表达式非法：${expr}（只支持 .a.b[0].c / .a.items[].key 路径）`);
+    }
+  }
+}
+
+// 客户端拦截命令（init/agent dispatch/resource upload --file/--version）不经服务端校验，
+// 必须在本地同等严格：未知 flag、bool 非法值、value 缺值、多余位置参数一律报错不执行。
+const globalValueFlags = new Set(["server", "workspace", "jq"]);
+const globalBoolFlags = new Set(["json", "full", "help"]);
+function validateIntercepted(commandLabel, commandTokens, valueFlags, boolFlags = new Set(), maxPositional = 0) {
+  const allowedValue = new Set([...globalValueFlags, ...valueFlags]);
+  const allowedBool = new Set([...globalBoolFlags, ...boolFlags]);
+  let positional = 0;
+  let commandIndex = 0;
+  for (let index = 0; index < argv.length; index++) {
+    const item = argv[index];
+    if (commandIndex < commandTokens.length && item === commandTokens[commandIndex]) { commandIndex++; continue; }
+    if (item === "-j" || item === "-h") continue;
+    if (item.startsWith("--")) {
+      const eq = item.indexOf("=");
+      const name = eq > 2 ? item.slice(2, eq) : item.slice(2);
+      if (allowedBool.has(name)) {
+        if (eq > 2 && !["true", "false"].includes(item.slice(eq + 1))) {
+          clientError(`--${name} 是开关，只接受 --${name}、--${name}=true 或 --${name}=false（${commandLabel}）`);
+        }
+      } else if (allowedValue.has(name)) {
+        if (eq > 2) {
+          if (!item.slice(eq + 1)) clientError(`--${name} 缺少值（${commandLabel}）`);
+        } else {
+          const next = argv[index + 1];
+          if (next === undefined || next.startsWith("--")) clientError(`--${name} 缺少值（${commandLabel}）`);
+          index++;
+        }
+      } else {
+        clientError(`未知参数 --${name}（${commandLabel}）`);
+      }
+    } else if (item.startsWith("-") && item !== "-") {
+      clientError(`未知参数 ${item}（${commandLabel}）`);
+    } else {
+      positional++;
+      if (positional > maxPositional) clientError(`多余参数：${item}（${commandLabel}）`);
+    }
+  }
 }
 
 function readPromptFile(spec) {
@@ -58,6 +145,8 @@ function expandPromptFiles(args) {
     if (args[index] === "--prompt-file" && args[index + 1] && args[0] !== "agent") {
       out.push("--prompt", readPromptFile(args[index + 1]));
       index++;
+    } else if (args[index].startsWith("--prompt-file=") && args[0] !== "agent") {
+      out.push("--prompt", readPromptFile(args[index].slice("--prompt-file=".length)));
     } else {
       out.push(args[index]);
     }
@@ -126,7 +215,6 @@ async function callCli(server, workspace, args, stdinText = "") {
     method: "POST",
     headers: {
       "content-type": "application/json", "x-toonflow-workspace": "1", origin: server,
-      ...(process.env.TOONFLOW_CONTEXT ? { "x-toonflow-context": process.env.TOONFLOW_CONTEXT } : {}),
     },
     body: JSON.stringify({ directory: workspace, argv: args, stdinText }),
   });
@@ -140,19 +228,25 @@ async function callCli(server, workspace, args, stdinText = "") {
 }
 
 async function main() {
+  validateJq();
   const binding = findBinding();
   const server = flagValue("server") ?? binding?.config.server ?? process.env.TOONFLOW_SERVER ?? "http://127.0.0.1:3000";
   const workspace = flagValue("workspace") ?? binding?.config.workspace ?? process.cwd();
 
-  // version 本地可答（服务端 version 命令同值），不依赖连接
+  // version 本地可答（服务端 version 命令同值），不依赖连接；未知 flag/多余参数报错不答
   if (cleanArgv[0] === "--version" || cleanArgv[0] === "-V") {
+    validateIntercepted("--version", [cleanArgv[0]], new Set());
+    if (flagValue("jq") !== undefined) clientError("--version 不支持 --jq");
     console.log(`toonflow ${cliVersion}（协议 1）`);
     console.log("下一步: toonflow status");
     return 0;
   }
+  if (cleanArgv[0]?.startsWith("--version=") || cleanArgv[0]?.startsWith("-V=")) {
+    clientError(`未知参数 ${cleanArgv[0]}（--version 是开关式命令，不接受 =值）`);
+  }
 
-  // help 任何位置只看帮助：不执行、不读 stdin（batch --help 不挂等输入）
-  if (!cleanArgv.length || cleanArgv.includes("--help") || cleanArgv.includes("-h") || cleanArgv[0] === "help") {
+  // help 任何位置只看帮助：不执行、不读 stdin（batch --help 不挂等输入）；--help=false 不触发
+  if (!cleanArgv.length || helpMode || cleanArgv[0] === "help") {
     try {
       return await callCli(server, workspace, cleanArgv.length ? cleanArgv : ["--help"]);
     } catch {
@@ -162,6 +256,8 @@ async function main() {
   }
 
   if (cleanArgv[0] === "init") {
+    validateIntercepted("init", ["init"], new Set(["provider", "model"]));
+    if (flagValue("jq") !== undefined) clientError("init 不支持 --jq");
     const target = resolve(flagValue("workspace") ?? process.cwd());
     mkdirSync(join(process.cwd(), ".toonflow"), { recursive: true });
     const config = { server, workspace: target, providerId: flagValue("provider"), modelId: flagValue("model") };
@@ -172,11 +268,22 @@ async function main() {
   }
 
   if (cleanArgv[0] === "agent" && cleanArgv[1] === "dispatch") {
+    validateIntercepted("agent dispatch", ["agent", "dispatch"],
+      new Set(["prompt-file", "prompt", "budget", "budget-rh", "budget-local", "provider", "model"]));
+    if (flagValue("jq") !== undefined) clientError("agent dispatch 不支持 --jq");
     const promptFile = flagValue("prompt-file");
     const prompt = promptFile ? readPromptFile(promptFile) : flagValue("prompt");
-    const budget = Number(flagValue("budget") ?? 0);
-    if (!prompt || !budget) {
-      console.error("错误 PARAM_INVALID: agent dispatch 须 --prompt-file 与 --budget（积分上限必填）");
+    // 派单预算三币种都计：至少给一个币种上限；未给上限的币种在派单内按 0（未授权）拦截。
+    const budget = {};
+    for (const [flagName, capName] of [["budget", "maxCredits"], ["budget-rh", "maxRhCoins"], ["budget-local", "maxLocalSeconds"]]) {
+      const raw = flagValue(flagName);
+      if (raw === undefined) continue;
+      const amount = Number(raw);
+      if (!Number.isFinite(amount) || amount <= 0) clientError(`--${flagName} 须为正数（收到 ${raw}）`);
+      budget[capName] = amount;
+    }
+    if (!prompt || !Object.keys(budget).length) {
+      console.error("错误 PARAM_INVALID: agent dispatch 须 --prompt-file 与预算上限（--budget 积分 / --budget-rh RH币 / --budget-local 本地秒，至少一个）");
       console.error("下一步: toonflow agent dispatch --help");
       return 2;
     }
@@ -189,7 +296,7 @@ async function main() {
         prompt, directory: workspace, runId,
         providerId: flagValue("provider") ?? binding?.config.providerId ?? "deepSeek",
         modelId: flagValue("model") ?? binding?.config.modelId ?? "deepseek-v4-pro",
-        budget: { maxCredits: budget },
+        budget,
       }),
     });
     const text = await response.text();
@@ -200,6 +307,7 @@ async function main() {
 
   // resource upload --file：本地文件先传工作区 assets/uploads，再走 CLI 登记校验
   if (cleanArgv[0] === "resource" && cleanArgv[1] === "upload" && flagValue("file")) {
+    validateIntercepted("resource upload", ["resource", "upload"], new Set(["file", "target"]));
     const localFile = resolve(process.cwd(), flagValue("file"));
     const target = flagValue("target") ?? `assets/uploads/${basename(localFile)}`;
     const content = readFileSync(localFile);

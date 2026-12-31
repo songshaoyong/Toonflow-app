@@ -6,7 +6,7 @@ import { createAssetDirectory, getAssetsDirectory, moveAsset, readAssetFile, rem
 import { lockWorkspaceFiles, resolveWorkspacePath } from "@/utils/workspace/files";
 import { getMediaPrice, listMediaModels } from "@/utils/media/generation";
 import { createHeadlessCanvasContext, isHeadlessCanvasEnabled } from "@/utils/canvas/headless";
-import { cliCommands, cliCommandHelp, cliHelpText, cliProtocolVersion, cliVersion, commandFlags, findCliCommand, type CliCommand } from "./registry";
+import { cliCommands, cliCommandHelp, cliHelpText, cliProtocolVersion, cliVersion, commandFlags, currencyOf, dispatchBudgetCaps, findCliCommand, type CliCommand, type CliCurrency, type DispatchBudget } from "./registry";
 
 // 服务端事务层：CLI 与画布 agent 工具共用同一执行面。
 // 画布 JSON 只有这里（及既有无头执行器/前端保存）能写；key 索引由扫描派生，
@@ -67,33 +67,42 @@ function truncateText(text: string, limit = 500) {
   return text.length > limit ? `${text.slice(0, limit)}…[截断 ${text.length - limit} 字，node get 看全量]` : text;
 }
 
-// bool flag 不吞位置参数（--yes <id> 的 id 仍是位置参数）；未知 flag 在 validateArgs 报错。
+// bool flag 统一解析（服务端/客户端/batch 行同一语义）：
+// --yes 与 --yes=true 生效；--yes=false 明确不生效（绝不能当真删/真放行）；
+// --yes=<其他值> 在 validateArgs 报错。bool 不吞位置参数（--yes <id> 的 id 仍是位置参数）。
+// value flag 缺值用哨兵标记，与合法值 "true" 区分（如 --prompt true 不误报缺值）。
+const missingFlagValue = "\u0000missing";
 const boolFlagNames = new Set(["json", "help", "full", "dry-run", "yes", "auto", "config", "refs",
   "all-pending", "all-running", "force", "allow-no-ref", "allow-unknown-price", "require-video-reference"]);
-function parseArgs(rest: string[]) {
+function parseArgs(rest: string[], command?: CliCommand) {
+  const kinds = command ? commandFlags(command) : null;
   const flags = new Map<string, string[]>();
   const positional: string[] = [];
+  const push = (name: string, value: string) => flags.set(name, [...(flags.get(name) ?? []), value]);
   for (let index = 0; index < rest.length; index++) {
     const item = rest[index]!;
-    if (item.startsWith("--")) {
+    if (item.startsWith("--") && item.length > 2) {
       const eq = item.indexOf("=");
       if (eq > 2) {
-        const name = item.slice(2, eq);
-        flags.set(name, [...(flags.get(name) ?? []), item.slice(eq + 1)]);
+        push(item.slice(2, eq), item.slice(eq + 1));
       } else {
         const name = item.slice(2);
+        const isBool = kinds ? kinds[name] === "bool" : boolFlagNames.has(name);
         const next = rest[index + 1];
-        if (!boolFlagNames.has(name) && next !== undefined && !next.startsWith("--")) {
-          flags.set(name, [...(flags.get(name) ?? []), next]);
+        if (!isBool && kinds?.[name] !== "bool" && next !== undefined && !next.startsWith("--")) {
+          push(name, next);
           index++;
+        } else if (!isBool && kinds && kinds[name] === "value") {
+          push(name, missingFlagValue);
         } else {
-          flags.set(name, [...(flags.get(name) ?? []), "true"]);
+          // bool flag，或未知 flag（validateArgs 会报错，先按 bool 占位不吞位置参数）
+          push(name, "true");
         }
       }
     } else if (item === "-j") {
-      flags.set("json", ["true"]);
+      push("json", "true");
     } else if (item === "-h") {
-      flags.set("help", ["true"]);
+      push("help", "true");
     } else {
       positional.push(item);
     }
@@ -103,7 +112,7 @@ function parseArgs(rest: string[]) {
 
 type Args = ReturnType<typeof parseArgs>;
 
-// 未知 flag/多余位置参数一律报错：花钱命令绝不因拼错 flag 静默真跑（如 run --dryrun）。
+// 未知 flag/多余位置参数/bool 非法值一律报错：花钱命令绝不因拼错 flag 静默真跑（如 run --dryrun、--yes=maybe）。
 function validateArgs(command: CliCommand, args: Args) {
   const allowed = commandFlags(command);
   for (const [name, values] of args.flags) {
@@ -112,8 +121,19 @@ function validateArgs(command: CliCommand, args: Args) {
       throw new CliError("PARAM_INVALID", `未知参数 --${name}（${command.path.join(" ")}）`,
         `未扣费；跑 toonflow ${command.path.join(" ")} --help 看可用参数`, 2, true);
     }
-    if (kind === "value" && values.some(value => value === "true")) {
+    if (kind === "value" && values.some(value => value === missingFlagValue)) {
       throw new CliError("PARAM_INVALID", `--${name} 缺少值`, `未扣费；用法 ${command.usage}`, 2, true);
+    }
+    if (kind === "bool" && values.some(value => value !== "true" && value !== "false")) {
+      throw new CliError("PARAM_INVALID", `--${name} 是开关，只接受 --${name}、--${name}=true 或 --${name}=false（收到 =${values.find(value => value !== "true" && value !== "false")}）`,
+        `未扣费；用法 ${command.usage}`, 2, true);
+    }
+  }
+  // --jq 表达式执行前校验（与客户端同一子集）：非法直接报错，绝不先执行命令再在打印时炸。
+  for (const expr of args.flags.get("jq") ?? []) {
+    if (!/^\.[A-Za-z_$][\w$]*(\[\d*\])*(\.[A-Za-z_$][\w$]*(\[\d*\])*)*$/.test(expr)) {
+      throw new CliError("PARAM_INVALID", `--jq 表达式非法：${expr}`,
+        "未扣费、未执行；只支持 .a.b[0].c / .a.items[].key 路径", 2, true);
     }
   }
   const maxPositional = command.maxPositional ?? 0;
@@ -125,7 +145,8 @@ function validateArgs(command: CliCommand, args: Args) {
 
 const flag = (args: Args, name: string) => args.flags.get(name)?.at(-1);
 const flagAll = (args: Args, name: string) => args.flags.get(name) ?? [];
-const hasFlag = (args: Args, name: string) => args.flags.has(name);
+// =false 不生效：以最后一个值为准（--yes --yes=false 不删，--yes=false --yes 才删）。
+const hasFlag = (args: Args, name: string) => flag(args, name) === "true";
 const keySelectors = (args: Args) => flagAll(args, "key").flatMap(value => value.split(",")).map(value => value.trim()).filter(Boolean);
 
 function nodeKey(node: CanvasNode) {
@@ -151,19 +172,34 @@ function modelIdentity(node: CanvasNode): { providerId: string; modelId: string 
   } catch { /* 非 JSON 模型字段视为未选 */ }
   return null;
 }
-function configHash(node: CanvasNode) {
-  const data = node.data ?? {};
-  return hashText(JSON.stringify({
-    type: node.type, prompt: data.prompt ?? "", model: data.model ?? "", size: data.size ?? "",
-    ratio: data.ratio ?? "", duration: data.duration ?? "", resolution: data.resolution ?? "",
-    mode: data.mode ?? "", other: data.other ?? {},
-  }));
+// 配置哈希 v2：含 --param 写入的任意字段 + 引用入边（来源 key/端口），
+// 改参数/换参考图都使旧报价失效、节点重回 pending。只排除产物与运行态字段。
+// 旧版 hash（无 v2: 前缀）视为存量已生成不重报，避免升级后全量重生成重扣。
+const configHashExcludedFields = new Set([
+  "outputs", "mediaTask", "cliConfigHash", "handles", "label", "cliKey", "cliRef",
+  "error", "status", "progress", "taskId", "selected",
+]);
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => left.localeCompare(right));
+    return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableStringify(entry)}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
 }
-function currencyOf(providerId: string) {
-  if (providerId === "jimeng") return "credits";
-  if (/runninghub|rh/i.test(providerId)) return "rhCoins";
-  if (/tela|minimax|local/i.test(providerId)) return "localSeconds";
-  return "credits";
+function configHash(item: NodeRef) {
+  const data = Object.fromEntries(Object.entries(item.node.data ?? {})
+    .filter(([key]) => !configHashExcludedFields.has(key)));
+  const incoming = item.canvas.canvas.edges
+    .filter(edge => edge.target === item.node.id)
+    .map(edge => {
+      const source = item.canvas.canvas.nodes.find(node => node.id === edge.source);
+      return [source ? nodeKey(source) || source.id : edge.source, edge.sourceHandle ?? "", edge.targetHandle ?? ""];
+    })
+    .sort((left, right) => left.join(" ").localeCompare(right.join(" ")));
+  return `v2:${hashText(stableStringify({ type: item.node.type, data, incoming }))}`;
 }
 
 // cliState 单写者锁：同一工作区的报价/批准/预算/账本读改写串行，避免并发覆盖。
@@ -261,10 +297,24 @@ export class CliService {
     }
   }
 
+  // --base-revision 真校验：调用方声明的 revision 必须与每个将被写的画布当前 revision 一致，
+  // 不一致（或跨多画布只给一个 revision）直接冲突报错、零写入。dry-run 同样校验。
+  assertBaseRevision(refs: CanvasRef[], baseRevision?: string) {
+    if (baseRevision === undefined) return;
+    const unique = [...new Map(refs.map(ref => [ref.id, ref])).values()];
+    const mismatched = unique.filter(ref => ref.revision !== baseRevision);
+    if (mismatched.length) {
+      throw new CliError("REVISION_CONFLICT",
+        `--base-revision ${baseRevision} 与画布当前 revision 不一致：${mismatched.map(ref => `${ref.name}=${ref.revision}`).join("、")}`,
+        "未扣费、未写任何画布；先 canvas get 重读 revision 再带新值重跑（跨多画布写入不能只给一个 base-revision）", 2, true);
+    }
+  }
+
   // 跨画布原子写：先全校验 revision 并快照原文，再逐个落盘；任一失败回滚已写画布，
   // 不留第一画布已落盘、第二画布冲突的半成品。
-  async writeCanvases(refs: CanvasRef[]) {
+  async writeCanvases(refs: CanvasRef[], baseRevision?: string) {
     const unique = [...new Map(refs.map(ref => [ref.id, ref])).values()];
+    this.assertBaseRevision(unique, baseRevision);
     if (unique.length === 1) return this.writeCanvas(unique[0]!);
     const snapshots: { ref: CanvasRef; path: string; text: string }[] = [];
     for (const ref of unique) {
@@ -361,7 +411,7 @@ export class CliService {
         prompt: full ? String(item.node.data?.prompt ?? "") : truncateText(String(item.node.data?.prompt ?? "")), ratio: item.node.data?.ratio ?? null,
         size: item.node.data?.size ?? null, duration: item.node.data?.duration ?? null,
         resolution: item.node.data?.resolution ?? null, mode: item.node.data?.mode ?? null,
-        configHash: configHash(item.node),
+        configHash: configHash(item),
         incomingRefs: this.incomingEdges(item.canvas, item.node.id).length,
       } : {}),
     };
@@ -439,17 +489,17 @@ export class CliService {
       const value = flag(args, name);
       if (value !== undefined) current[name] = value;
     }
-    if (hasFlag(args, "require-video-reference")) current.requireVideoReference = flag(args, "require-video-reference") !== "false";
+    if (flag(args, "require-video-reference") !== undefined) current.requireVideoReference = hasFlag(args, "require-video-reference");
     state.settings[canvasId] = current;
-    const budgetCredits = flag(args, "budget-credits");
-    const budgetRh = flag(args, "budget-rh");
-    if (budgetCredits !== undefined) {
-      if (budgetCredits === "none") delete state.budgets.credits;
-      else state.budgets.credits = Number(budgetCredits);
-    }
-    if (budgetRh !== undefined) {
-      if (budgetRh === "none") delete state.budgets.rhCoins;
-      else state.budgets.rhCoins = Number(budgetRh);
+    for (const [flagName, currency] of [["budget-credits", "credits"], ["budget-rh", "rhCoins"], ["budget-local", "localSeconds"]] as const) {
+      const value = flag(args, flagName);
+      if (value === undefined) continue;
+      if (value === "none") { delete state.budgets[currency]; continue; }
+      const amount = Number(value);
+      if (!Number.isFinite(amount) || amount < 0) {
+        throw new CliError("PARAM_INVALID", `--${flagName} 须为非负数或 none（收到 ${value}）`, "未扣费；预算写成 NaN 等于无上限，拒绝落盘", 2, true);
+      }
+      state.budgets[currency] = amount;
     }
     return { canvas: canvasId, settings: current, budgets: state.budgets, usage: state.usage };
   }
@@ -494,6 +544,7 @@ export class CliService {
       const taken = this.allNodes(refs).find(entry => entry.key === manualKey && entry.node.id !== manualId);
       if (taken) throw new CliError("PARAM_INVALID", `key 已被占用：${manualKey}（${taken.canvas.name} ${nodeLabel(taken.node)}）`, "未扣费；换一个 key", 2, true);
       const previousKey = item.key || null;
+      this.assertBaseRevision([item.canvas], flag(args, "base-revision"));
       if (!hasFlag(args, "dry-run")) {
         item.node.data = { ...item.node.data, cliKey: manualKey };
         await this.writeCanvas(item.canvas, flag(args, "base-revision"));
@@ -514,16 +565,17 @@ export class CliService {
       if (key) taken.add(key);
       plan.push({ canvas: item.canvas.name, id: item.node.id, label: nodeLabel(item.node), key, ...(conflict ? { conflict } : {}) });
     }
-    if (hasFlag(args, "dry-run")) return { dryRun: true, plan, assignable: plan.filter(item => item.key).length, unassigned: plan.filter(item => !item.key).length };
     const changed = new Set<CanvasRef>();
     for (const entry of plan) {
       if (!entry.key) continue;
       const item = this.allNodes(refs).find(candidate => candidate.node.id === entry.id && candidate.canvas.name === entry.canvas);
       if (!item) continue;
-      item.node.data = { ...item.node.data, cliKey: entry.key };
+      if (!hasFlag(args, "dry-run")) item.node.data = { ...item.node.data, cliKey: entry.key };
       changed.add(item.canvas);
     }
-    await this.writeCanvases([...changed]);
+    this.assertBaseRevision([...changed], flag(args, "base-revision"));
+    if (hasFlag(args, "dry-run")) return { dryRun: true, plan, assignable: plan.filter(item => item.key).length, unassigned: plan.filter(item => !item.key).length };
+    await this.writeCanvases([...changed], flag(args, "base-revision"));
     return { assigned: plan.filter(item => item.key).length, unassigned: plan.filter(item => !item.key), plan };
   }
 
@@ -627,7 +679,8 @@ export class CliService {
     const refs = await this.listCanvasRefs();
     const changed = new Set<CanvasRef>();
     const item = await this.upsertNode(refs, args, changed);
-    if (!hasFlag(args, "dry-run")) await this.writeCanvases([...changed]);
+    this.assertBaseRevision([...changed], flag(args, "base-revision"));
+    if (!hasFlag(args, "dry-run")) await this.writeCanvases([...changed], flag(args, "base-revision"));
     return { dryRun: hasFlag(args, "dry-run"), node: this.nodeSummary(item, true, hasFlag(args, "full")) };
   }
 
@@ -639,7 +692,8 @@ export class CliService {
       await this.applyNodeFields(item, args);
       changed.add(item.canvas);
     }
-    if (!hasFlag(args, "dry-run")) await this.writeCanvases([...changed]);
+    this.assertBaseRevision([...changed], flag(args, "base-revision"));
+    if (!hasFlag(args, "dry-run")) await this.writeCanvases([...changed], flag(args, "base-revision"));
     return { dryRun: hasFlag(args, "dry-run"), updated: items.map(item => this.nodeSummary(item, true, hasFlag(args, "full"))) };
   }
 
@@ -716,17 +770,34 @@ export class CliService {
       const tokens = this.splitLine(lines[index]!);
       try {
         const lineCommand = cliCommands.find(command => command.path.join(" ") === tokens.slice(0, 2).join(" "));
+        let parsedLineArgs: Args | null = null;
         if (lineCommand && ["node create", "node update", "ref create"].includes(lineCommand.path.join(" "))) {
-          validateArgs(lineCommand, parseArgs(tokens.slice(2)));
+          parsedLineArgs = parseArgs(tokens.slice(2), lineCommand);
+          validateArgs(lineCommand, parsedLineArgs);
+          // 行内 --dry-run/--help/全局开关不得被静默忽略后真执行：整批拒绝、零写入。
+          // 预检用 batch 本身的 --dry-run；--dry-run=false 明确不预检，按正常行执行。
+          if (hasFlag(parsedLineArgs, "dry-run") || hasFlag(parsedLineArgs, "help")) {
+            throw new CliError("PARAM_INVALID", "batch 行内不许 --dry-run/--help",
+              "未扣费、整批未写；预检把 --dry-run 加在 batch 命令上：toonflow batch --dry-run", 2, true);
+          }
+          const globalInLine = ["json", "full", "jq", "server", "workspace"].find(name => flag(parsedLineArgs!, name) !== undefined);
+          if (globalInLine) {
+            throw new CliError("PARAM_INVALID", `batch 行内不许全局参数 --${globalInLine}`,
+              "未扣费、整批未写；全局参数加在 batch 命令上", 2, true);
+          }
+          if (flag(parsedLineArgs, "base-revision") !== undefined) {
+            throw new CliError("PARAM_INVALID", "batch 行内不许 --base-revision",
+              "未扣费、整批未写；--base-revision 加在 batch 命令上", 2, true);
+          }
         }
         if (tokens[0] === "node" && tokens[1] === "create") {
-          const lineArgs = parseArgs(tokens.slice(2));
+          const lineArgs = parsedLineArgs!;
           const prompt = flag(lineArgs, "prompt") ?? "";
           if (prompt) this.staticValidatePrompt(prompt, flag(lineArgs, "key") ?? "", warnings);
           const item = await this.upsertNode(refs, lineArgs, changed);
           results.push({ line: index + 1, op: "node create", key: item.key, canvas: item.canvas.name });
         } else if (tokens[0] === "node" && tokens[1] === "update") {
-          const lineArgs = parseArgs(tokens.slice(2));
+          const lineArgs = parsedLineArgs!;
           const items = this.selectNodes(refs, keySelectors(lineArgs), { includeRefs: hasFlag(lineArgs, "refs") });
           for (const item of items) {
             await this.applyNodeFields(item, lineArgs);
@@ -734,7 +805,7 @@ export class CliService {
           }
           results.push({ line: index + 1, op: "node update", keys: items.map(item => item.key) });
         } else if (tokens[0] === "ref" && tokens[1] === "create") {
-          const lineArgs = parseArgs(tokens.slice(2));
+          const lineArgs = parsedLineArgs!;
           const created = await this.createRef(refs, lineArgs, changed);
           results.push({ line: index + 1, op: "ref create", ...created });
         } else if (tokens[0] === "node" && (tokens[1] === "run" || tokens[1] === "delete")) {
@@ -748,7 +819,8 @@ export class CliService {
       }
     }
     const dryRun = hasFlag(args, "dry-run");
-    if (!dryRun) await this.writeCanvases([...changed]);
+    this.assertBaseRevision([...changed], flag(args, "base-revision"));
+    if (!dryRun) await this.writeCanvases([...changed], flag(args, "base-revision"));
     const result = { dryRun, batchId: batchId ?? null, lines: lines.length, results, warnings, canvases: [...changed].map(ref => ref.name) };
     if (batchId && !dryRun) {
       await this.updateState(current => { current.batches[batchId] = result; });
@@ -762,6 +834,9 @@ export class CliService {
     if (!fromKey || !toKey) throw new CliError("PARAM_INVALID", "ref create 须 --from 与 --to", "未扣费；例 ref create --from cast/敖月.常态 --to E01/S03", 2, true);
     const [source] = this.selectNodes(refs, [fromKey]);
     const [target] = this.selectNodes(refs, [toKey]);
+    if (source!.node.id === target!.node.id && source!.canvas.id === target!.canvas.id) {
+      throw new CliError("PARAM_INVALID", `引用不能自环：${fromKey} → ${toKey}`, "未扣费；--from 与 --to 须为不同节点", 2, true);
+    }
     const refOrder = Number(flag(args, "ref-order") ?? 1) || 1;
     const policy = flag(args, "policy") ?? "follow";
     const sourceOutputs = source!.node.data?.outputs && typeof source!.node.data.outputs === "object" ? source!.node.data.outputs : {};
@@ -1020,8 +1095,9 @@ export class CliService {
     if (!Object.keys(outputs).length) return true;
     if (force) return true;
     const savedHash = item.node.data?.cliConfigHash;
-    if (!savedHash) return false;
-    return savedHash !== configHash(item.node);
+    // 无 hash 或旧版 hash（v2 前算法）都视为存量已生成不重报；下次生成后写入 v2 hash。
+    if (!savedHash || !String(savedHash).startsWith("v2:")) return false;
+    return savedHash !== configHash(item);
   }
 
   pendingItems(refs: CanvasRef[], args: Args): NodeRef[] {
@@ -1085,7 +1161,7 @@ export class CliService {
             incomingRefs: this.incomingEdges(item.canvas, item.node.id).length,
           } : {}),
         },
-        configHash: configHash(item.node),
+        configHash: configHash(item),
       });
     }
     const quoteToken = `q_${randomUUID().slice(0, 8)}`;
@@ -1203,7 +1279,7 @@ export class CliService {
       if (!quote.keys.includes(item.key)) {
         throw new CliError("QUOTE_STALE", `${item.key} 不在报价范围内（报A跑B拦截）`, "未扣费；重新 estimate 报价", 3, true);
       }
-      if (quote.hashes[item.key] !== configHash(item.node)) {
+      if (quote.hashes[item.key] !== configHash(item)) {
         throw new CliError("QUOTE_STALE", `${item.key} 配置已变，报价失效`, "未扣费；重新 estimate+approve", 3, true);
       }
       if (dryRun) {
@@ -1241,14 +1317,19 @@ export class CliService {
           "未扣费；调高上限需 song 批准（canvas settings --budget-credits），或缩小范围重新报价", 4, false);
       }
     }
-    // 派单预算绑 CLI 路径：dispatch 上下文（服务端注入）带上限时，本次 credits 不得超派单剩余。
+    // 派单预算绑 CLI 路径：三币种都计（credits/rhCoins/localSeconds），任一超派单剩余即拦截。
+    // 派单带预算时未设上限的币种按 0 上限（未授权该币种消费）：只给 --budget 的派单
+    // 跑 RH/本地模型会被拦，须派单时显式给 --budget-rh/--budget-local，不静默放行。
     const dispatch = this.dispatchId ? state.dispatches?.[this.dispatchId] : undefined;
-    if (dispatch?.budget?.maxCredits !== undefined) {
-      const used = dispatch.usedCredits ?? 0;
-      const amount = effectiveTotals.credits ?? 0;
-      if (used + amount > dispatch.budget.maxCredits) {
-        throw new CliError("BUDGET_EXCEEDED", `派单预算超限：已用 ${used} + 本次 ${amount} > 上限 ${dispatch.budget.maxCredits}`,
-          "未扣费；缩小范围重新报价，或等 song 调高派单预算（agent 无权自涨）", 4, false);
+    if (dispatch?.budget) {
+      for (const currency of Object.keys(dispatchBudgetCaps) as CliCurrency[]) {
+        const cap = dispatch.budget[dispatchBudgetCaps[currency]] ?? 0;
+        const used = dispatch.usedByCurrency?.[currency] ?? (currency === "credits" ? dispatch.usedCredits ?? 0 : 0);
+        const amount = effectiveTotals[currency] ?? 0;
+        if (used + amount > cap) {
+          throw new CliError("BUDGET_EXCEEDED", `派单预算超限（${currency}）：已用 ${used} + 本次 ${amount} > 上限 ${cap}`,
+            "未扣费；缩小范围重新报价，或等 song 调高派单预算（agent 无权自涨；RH 用 --budget-rh、本地用 --budget-local）", 4, false);
+        }
       }
     }
     if (dispatch?.budget?.maxCalls !== undefined && (dispatch.usedCalls ?? 0) + runnable.length > dispatch.budget.maxCalls) {
@@ -1288,7 +1369,7 @@ export class CliService {
           args: { canvasId: item.canvas.id, nodeId: item.node.id, name: toolName, args: {} },
         }) as any;
         submitted.push({ key: item.key, canvas: item.canvas.name, status: result?.status ?? "generating" });
-        item.node.data = { ...item.node.data, cliConfigHash: configHash(item.node) };
+        item.node.data = { ...item.node.data, cliConfigHash: configHash(item) };
       }
     } catch (error) {
       submitError = error;
@@ -1320,7 +1401,11 @@ export class CliService {
       }
       if (this.dispatchId && current.dispatches?.[this.dispatchId]) {
         const record = current.dispatches[this.dispatchId];
-        record.usedCredits = (record.usedCredits ?? 0) + (chargedTotals.credits ?? 0);
+        record.usedByCurrency = { credits: record.usedCredits ?? 0, rhCoins: 0, localSeconds: 0, ...(record.usedByCurrency ?? {}) };
+        for (const [currency, amount] of Object.entries(chargedTotals)) {
+          record.usedByCurrency[currency] = (record.usedByCurrency[currency] ?? 0) + amount;
+        }
+        record.usedCredits = record.usedByCurrency.credits ?? 0;
         record.usedCalls = (record.usedCalls ?? 0) + submitted.length;
       }
       current.runs.push({
@@ -1491,9 +1576,15 @@ export class CliService {
             files.push({ key: item.key, handle, source: url, path: target, size: info.size });
             break;
           }
+          // 同大小不等于同内容：哈希一致才算 unchanged，异内容加序号新文件（不覆盖旧版）。
           if (existing.size === info.size) {
-            files.push({ key: item.key, handle, source: url, path: target, size: info.size, unchanged: true });
-            break;
+            const [sourceContent, existingContent] = await Promise.all([readFile(sourcePath), readFile(targetPath)]);
+            const sameContent = createHash("sha256").update(sourceContent).digest("hex")
+              === createHash("sha256").update(existingContent).digest("hex");
+            if (sameContent) {
+              files.push({ key: item.key, handle, source: url, path: target, size: info.size, unchanged: true });
+              break;
+            }
           }
           target = `${outDir}/${safeKey}.${index}${ext}`;
         }
@@ -1517,6 +1608,9 @@ export class CliService {
     const refs = await this.listCanvasRefs();
     const [source] = this.selectNodes(refs, [fromKey], { includeRefs: true });
     const [target] = this.selectNodes(refs, [toKey], { includeRefs: true });
+    if (!remove && source!.node.id === target!.node.id && source!.canvas.id === target!.canvas.id) {
+      throw new CliError("PARAM_INVALID", `连线不能自环：${fromKey} → ${toKey}`, "未扣费；--from 与 --to 须为不同节点", 2, true);
+    }
     if (source!.canvas.id !== target!.canvas.id) {
       throw new CliError("PARAM_INVALID", `跨画布不能直连（${source!.canvas.name} → ${target!.canvas.name}）`,
         "未扣费；跨画布用 ref create 建引用节点+连线", 2, true);
@@ -1786,11 +1880,12 @@ export class CliService {
     const startedAt = new Date().toISOString();
     let envelope: CliEnvelope;
     try {
-      // help 是 agent 学习面：任何位置的 --help/-h 只回帮助，绝不执行命令（batch --help 不挂 stdin）。
+      // help 是 agent 学习面：任何位置的 --help/--help=true/-h 只回帮助，绝不执行命令
+      //（batch --help 不挂 stdin）；--help=false 明确不看帮助、按正常命令执行。
       const helpWords = argv[0] === "help" ? argv.slice(1) : argv;
-      const helpCommand = findCliCommand(helpWords.filter(word => word !== "--help" && word !== "-h"));
-      if (!argv.length || argv[0] === "--help" || argv[0] === "-h" || argv[0] === "help"
-        || argv.includes("--help") || argv.includes("-h")) {
+      const helpCommand = findCliCommand(helpWords.filter(word => !["--help", "--help=true", "-h"].includes(word)));
+      if (!argv.length || argv[0] === "help"
+        || argv.some(word => ["--help", "--help=true", "-h"].includes(word))) {
         const group = helpWords[0] && cliCommands.some(command => command.path[0] === helpWords[0]) ? helpWords[0] : undefined;
         const exact = helpCommand && helpCommand.rest.length === 0 ? helpCommand.command : null;
         envelope = this.ok(invocationId, "help", { help: exact ? cliCommandHelp(exact) : cliHelpText(group) });
@@ -1799,7 +1894,7 @@ export class CliService {
         if (!found) {
           throw new CliError("PARAM_INVALID", `未知命令：${argv.join(" ")}`, "未扣费；跑 toonflow --help 看工作流地图", 2, true);
         }
-        const args = parseArgs(found.rest);
+        const args = parseArgs(found.rest, found.command);
         validateArgs(found.command, args);
         const path = found.command.path.join(" ");
         // 权限分级: 同一个CLI不等于同一权限。批准报价/调预算/决策拍板只有外部真人入口,
@@ -1810,7 +1905,7 @@ export class CliService {
         if (this.actor === "canvas-agent" && path === "asset delete") {
           throw new CliError("PERMISSION_DENIED", "画布 agent 无权删除素材", "未扣费; 删除由 song/外部入口执行", 3, false);
         }
-        if (this.actor === "canvas-agent" && path === "canvas settings" && (hasFlag(args, "budget-credits") || hasFlag(args, "budget-rh"))) {
+        if (this.actor === "canvas-agent" && path === "canvas settings" && ["budget-credits", "budget-rh", "budget-local"].some(name => flag(args, name) !== undefined)) {
           throw new CliError("PERMISSION_DENIED", "画布 agent 无权调高预算上限", "未扣费; 预算由 song/外部入口设置", 3, false);
         }
         let data: unknown;
@@ -1906,7 +2001,10 @@ export class CliService {
             data = {
               dispatchId, found: !!dispatch || entries.length > 0,
               budget: dispatch?.budget ?? null,
-              usedCredits: dispatch?.usedCredits ?? 0, usedCalls: dispatch?.usedCalls ?? 0,
+              usedCredits: dispatch?.usedByCurrency?.credits ?? dispatch?.usedCredits ?? 0,
+              usedByCurrency: { rhCoins: 0, localSeconds: 0, ...(dispatch?.usedByCurrency ?? {}),
+                credits: dispatch?.usedByCurrency?.credits ?? dispatch?.usedCredits ?? 0 },
+              usedCalls: dispatch?.usedCalls ?? 0,
               createdAt: dispatch?.createdAt ?? null,
               calls: entries.length, entries,
               ...(dispatch || entries.length ? {} : { hint: "无此派单记录：dispatchId 来自 agent dispatch 输出，旧派单（登记机制上线前）查不到" }),
@@ -2018,15 +2116,15 @@ function safeParseMode(raw: unknown) {
   try { return JSON.parse(String(raw)); } catch { return raw; }
 }
 
-/** 派单登记：服务端在 /api/agent 入口创建 dispatch 记录+上下文令牌，预算绑 CLI 路径。
- * 令牌只存哈希；agent 工具在进程内带 dispatchId，HTTP 入口带令牌才认 canvas-agent 身份。 */
-export async function registerDispatch(cwd: string, dispatchId: string, budget?: { maxCalls?: number; maxCredits?: number }) {
-  const token = randomUUID();
+/** 派单登记：服务端在 /api/agent 入口创建 dispatch 记录，预算（三币种）绑 CLI 路径。
+ * agent 工具在进程内带 dispatchId 认 canvas-agent 身份；HTTP CLI 入口一律 external-ai，
+ * 不再有从未下发过的派单令牌死代码。 */
+export async function registerDispatch(cwd: string, dispatchId: string, budget?: DispatchBudget) {
   const service = new CliService(cwd, "external-ai", dispatchId);
   await service.updateState(state => {
     state.dispatches[dispatchId] = {
-      budget: budget ?? null, usedCredits: 0, usedCalls: 0,
-      tokenHash: createHash("sha256").update(token).digest("hex"),
+      budget: budget ?? null, usedCredits: 0,
+      usedByCurrency: { credits: 0, rhCoins: 0, localSeconds: 0 }, usedCalls: 0,
       createdAt: new Date().toISOString(),
     };
   });
@@ -2035,15 +2133,6 @@ export async function registerDispatch(cwd: string, dispatchId: string, budget?:
     dispatchId, argv: ["agent", "dispatch"], status: "success", exitCode: 0, errorCode: null,
     budget: budget ?? null,
   });
-  return token;
-}
-
-export async function verifyDispatchToken(cwd: string, token: string): Promise<string | null> {
-  if (!token) return null;
-  const state = await new CliService(cwd).readState();
-  const hash = createHash("sha256").update(token).digest("hex");
-  const hit = Object.entries(state.dispatches ?? {}).find(([, record]: [string, any]) => record?.tokenHash === hash);
-  return hit ? hit[0] : null;
 }
 
 export async function executeCli(cwd: string, argv: string[], options: { actor?: string; dispatchId?: string; stdinText?: string } = {}) {

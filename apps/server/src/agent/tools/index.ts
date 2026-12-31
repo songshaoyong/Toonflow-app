@@ -214,6 +214,54 @@ export function createAgentToolContext(cwd: string, config: Record<string, unkno
 // 管理员自己安装的第三方工具不在此列。以后给抓取加上内网地址拦截、给素材库按账号隔离后，再逐个放开；新增内置工具时要先判断是否该加进来。
 const multiTenantBlockedTools = new Set(["pluginDeveloper", "browser", "webFetch", "assetOperator", "ffmpeg"]);
 
+// 写工具收敛落装配面（不靠插件自律/部署标记）：画布与文件写只走 toonflow_* CLI 事务面。
+// 有 CLI 等价的整插件退役（assetOperator→asset *、skillOperator→skill *、canvas→CLI、
+// pluginDeveloper 构建/安装写文件且无等价，一并退役）；无等价的最小只读/门禁：
+// workspace 只读（write/edit/downloadImage 按名过滤兜底）、ffmpeg 只留 ffprobe、
+// sandbox 禁 exports 写回、browser 禁 click/type/pressKey（防借网页表单写）、
+// installMarketPlugin 不装配（只留市场搜索，安装走界面人工确认）。
+const retiredToolPlugins = new Set(["canvas", "assetOperator", "skillOperator", "pluginDeveloper"]);
+const retiredAgentToolNames = new Set([
+  "write", "edit", "downloadImage", "assetOperator", "skillOperator",
+  "installMarketPlugin", "developPlugin", "ffmpeg",
+]);
+const browserReadOnlyActions = new Set([
+  "open", "navigate", "snapshot", "read", "hover", "scroll", "screenshot", "tabs", "newTab", "selectTab", "closeTab", "close",
+]);
+
+function convergeAgentTool(tool: ToolDefinition): ToolDefinition | null {
+  if (retiredAgentToolNames.has(tool.name)) return null;
+  if (tool.name === "sandbox") {
+    const execute = tool.execute.bind(tool);
+    return {
+      ...tool,
+      description: `${tool.description} 当前为只读门禁：禁止 exports 写回工作区，产物落盘走 toonflow CLI。`,
+      execute: (id, params, signal, onUpdate, context) => {
+        const exportsList = (params as { exports?: unknown[] } | null)?.exports;
+        if (Array.isArray(exportsList) && exportsList.length) {
+          throw new Error("sandbox 只读门禁：禁止 exports 写回工作区文件；画布/素材写入走 toonflow_* CLI 工具");
+        }
+        return execute(id, params, signal, onUpdate, context);
+      },
+    };
+  }
+  if (tool.name === "browser") {
+    const execute = tool.execute.bind(tool);
+    return {
+      ...tool,
+      description: `${tool.description} 当前为只读门禁：仅允许打开/导航/快照/读取/滚动/截图/页签操作，禁止 click/type/pressKey。`,
+      execute: (id, params, signal, onUpdate, context) => {
+        const action = (params as { action?: unknown } | null)?.action;
+        if (typeof action !== "string" || !browserReadOnlyActions.has(action)) {
+          throw new Error(`browser 只读门禁：禁止 ${String(action)}，仅允许 ${[...browserReadOnlyActions].join("/")}`);
+        }
+        return execute(id, params, signal, onUpdate, context);
+      },
+    };
+  }
+  return tool;
+}
+
 export async function createAgentTools(cwd: string, canvas?: CanvasContext, question?: QuestionContext, includeMcp = true, dispatchId?: string): Promise<ToolDefinition[]> {
   // 多租户下插件由管理员在插件市场统一安装，对话里不提供“自己装插件”的工具，也不接外部 MCP 服务。
   const tools = [...(isMultiTenantEnabled() ? [] : createPluginMarketTools(question)), ...createCliAgentTools(cwd, dispatchId)];
@@ -241,6 +289,9 @@ export async function createAgentTools(cwd: string, canvas?: CanvasContext, ques
           throw new Error(t`${label} 返回了无效的工具`);
         }
         return { ...tool, promptGuidelines: [...(prompt ? [prompt] : []), ...(tool.promptGuidelines ?? [])] };
+      }).flatMap(tool => {
+        const converged = convergeAgentTool(tool);
+        return converged ? [converged] : [];
       });
       for (const tool of checked) {
         const names = owners.get(tool.name) ?? [];
@@ -257,15 +308,15 @@ export async function createAgentTools(cwd: string, canvas?: CanvasContext, ques
   for (const item of nodeServices) {
     await stage({ ...item, kind: "node" }, async () => {
       const { plugin, metadata, config } = await loadNodeServerTool(item.name, item.revision);
-      return { definitions: await plugin.createTools({ ...context, config: item.name === "workspace" ? { ...config, readOnly: true } : config }), prompt: metadata.prompt };
+      return { definitions: await plugin.createTools({ ...context, config }), prompt: metadata.prompt };
     });
   }
   for (const item of await listTools()) {
-    // 旧 canvas/workspace 工具退役落代码（不靠部署目录 .disabled 标记，新部署不复活）：
-    // canvas 写/生成面全退，画布操作只走 toonflow_* CLI 工具（同一命令面+预算门禁，
-    // 沙雕等节点函数经 node tool list/run 调用）；workspace 只保留最小只读（读/列/搜素材与技能），
-    // 写/编辑/下载文件能力退役，防直写画布 JSON 绕门禁。
-    if (item.name === "canvas") continue;
+    // 写工具退役/只读落装配面（不靠部署目录 .disabled 标记，新部署不复活）：
+    // canvas/assetOperator/skillOperator/pluginDeveloper 整插件不装配，画布/素材/技能写
+    // 只走 toonflow_* CLI 工具（同一命令面+预算门禁）；workspace 是工具插件（非节点服务），
+    // 只读注入必须落在这里的工具分支，另有 convergeAgentTool 按名过滤 write/edit/downloadImage 兜底。
+    if (retiredToolPlugins.has(item.name)) continue;
     if (!item.enabled || (isMultiTenantEnabled() && multiTenantBlockedTools.has(item.name))) continue;
     if (nodeServices.some(node => node.name === item.name)) {
       recordToolIssue("tool", item.name, item.revision, translateMessage("同名节点已声明配套工具，独立工具未装配"));
@@ -274,7 +325,8 @@ export async function createAgentTools(cwd: string, canvas?: CanvasContext, ques
     await stage({ ...item, kind: "tool" }, async () => {
       const { plugin, metadata } = await loadTool(item.name, undefined, item.revision);
       const config = validateToolConfig(plugin, item.config);
-      return { definitions: await plugin.createTools({ ...context, config }), prompt: metadata.prompt };
+      const effectiveConfig = item.name === "workspace" ? { ...config, readOnly: true } : config;
+      return { definitions: await plugin.createTools({ ...context, config: effectiveConfig }), prompt: metadata.prompt };
     });
   }
   if (includeMcp && !isMultiTenantEnabled()) {

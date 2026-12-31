@@ -10,6 +10,7 @@ import { getMediaPrice, listMediaModels } from "@/utils/media/generation";
 import * as mediaTasks from "@/utils/media/tasks";
 import { currentIdentity } from "@/utils/multiTenant/context";
 import { writeAssetFile } from "@/utils/assets";
+import { currencyOf, dispatchBudgetCaps, type DispatchBudget } from "@/utils/cli/registry";
 
 type NodeHandleLike = {
   id?: string;
@@ -615,9 +616,9 @@ export function promptRequestsCanvas(prompt: string) {
 
 const headlessContexts = new WeakSet<object>();
 
-export async function createHeadlessCanvasContext(cwd: string, options: { budget?: { maxCalls?: number; maxCredits?: number } } = {}): Promise<{ context: CanvasContext; dispose: () => void }> {
+export async function createHeadlessCanvasContext(cwd: string, options: { budget?: DispatchBudget } = {}): Promise<{ context: CanvasContext; dispose: () => void }> {
   const budget = options.budget;
-  const budgetUsed = { calls: 0, credits: 0 };
+  const budgetUsed = { calls: 0, credits: 0, rhCoins: 0, localSeconds: 0 };
   let defaultCanvasId = "";
   let disposed = false;
   let queue: Promise<unknown> = Promise.resolve();
@@ -1024,18 +1025,21 @@ export async function createHeadlessCanvasContext(cwd: string, options: { budget
       };
     }
 
-    let estimatedCredits = 0;
+    // 派单预算三币种都计：按供应商币种核对对应上限，未设上限的币种按 0（未授权）。
+    let estimatedAmount = 0;
+    let estimatedCurrency = currencyOf(choice.providerId);
     if (budget?.maxCalls !== undefined && budgetUsed.calls + 1 > budget.maxCalls) {
       throw new Error(`已达到本次派单的生成调用上限（${budget.maxCalls} 次），已自动停止继续生成`);
     }
-    if (budget?.maxCredits !== undefined) {
+    if (budget) {
       const quote = await getMediaPrice(cwd, mediaType, request as never, signal);
       const amount = quote?.totalAmount;
-      if (amount === undefined) throw new Error("无法获取本次生成的估价，不能核对积分上限，已停止生成");
-      if (budgetUsed.credits + amount > budget.maxCredits) {
-        throw new Error(`已达到本次派单的积分上限（${budget.maxCredits} 积分），已自动停止（已用 ${budgetUsed.credits}，本次需 ${amount}）`);
+      if (amount === undefined) throw new Error("无法获取本次生成的估价，不能核对派单预算上限，已停止生成");
+      const cap = budget[dispatchBudgetCaps[estimatedCurrency]] ?? 0;
+      if (budgetUsed[estimatedCurrency] + amount > cap) {
+        throw new Error(`已达到本次派单的 ${estimatedCurrency} 上限（${cap}），已自动停止（已用 ${budgetUsed[estimatedCurrency]}，本次需 ${amount}）`);
       }
-      estimatedCredits = amount;
+      estimatedAmount = amount;
     }
     const owner = currentIdentity();
     const taskId = randomUUID();
@@ -1047,7 +1051,7 @@ export async function createHeadlessCanvasContext(cwd: string, options: { budget
     try {
       await mediaTasks.start(cwd, taskId, mediaType, request as never, { nodeId, canvasPath: canvasId }, owner);
       budgetUsed.calls += 1;
-      budgetUsed.credits += estimatedCredits;
+      budgetUsed[estimatedCurrency] += estimatedAmount;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       await mutateCanvas(canvasId, target => {
@@ -1138,7 +1142,7 @@ export async function createHeadlessCanvasContext(cwd: string, options: { budget
     const freshOutputs = freshData.outputs && typeof freshData.outputs === "object" ? freshData.outputs : {};
     const summary = { taskId: String(task.taskId), state, resumable };
     const status = state === "succeeded" ? "succeeded" : state === "failed" || state === "cancelled" ? "failed" : "running";
-    const budgetInfo = budget ? { budget: { usedCalls: budgetUsed.calls, usedCredits: budgetUsed.credits, ...budget } } : {};
+    const budgetInfo = budget ? { budget: { usedCalls: budgetUsed.calls, usedCredits: budgetUsed.credits, usedByCurrency: { credits: budgetUsed.credits, rhCoins: budgetUsed.rhCoins, localSeconds: budgetUsed.localSeconds }, ...budget } } : {};
     const assetLibraryPath = typeof freshData.assetLibraryPath === "string" ? freshData.assetLibraryPath : undefined;
     const assetLibraryError = typeof freshData.assetLibraryError === "string" ? freshData.assetLibraryError : undefined;
     return {

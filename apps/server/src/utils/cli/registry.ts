@@ -16,11 +16,25 @@ export type CliCommand = {
   spend?: boolean;
 };
 
-// 全局开关：所有命令可用。jq/full 由客户端消费，server/workspace/context 由客户端/派单注入。
+// 全局开关：所有命令可用。jq/full 由客户端消费，server/workspace 由客户端绑定注入。
 export const globalCliFlags: Record<string, CliFlagKind> = {
   json: "bool", help: "bool", full: "bool",
-  jq: "value", server: "value", workspace: "value", context: "value",
+  jq: "value", server: "value", workspace: "value",
 };
+
+// 币种口径单一事实源：credits=即梦积分、rhCoins=RunningHub 币、localSeconds=本地秒。
+// 派单预算三币种都计，任一币种超上限即拦截（不只 credits）。
+export type CliCurrency = "credits" | "rhCoins" | "localSeconds";
+export type DispatchBudget = { maxCalls?: number; maxCredits?: number; maxRhCoins?: number; maxLocalSeconds?: number };
+export const dispatchBudgetCaps: Record<CliCurrency, keyof DispatchBudget> = {
+  credits: "maxCredits", rhCoins: "maxRhCoins", localSeconds: "maxLocalSeconds",
+};
+export function currencyOf(providerId: string): CliCurrency {
+  if (providerId === "jimeng") return "credits";
+  if (/runninghub|rh/i.test(providerId)) return "rhCoins";
+  if (/tela|minimax|local/i.test(providerId)) return "localSeconds";
+  return "credits";
+}
 
 const v = "value" as const;
 const b = "bool" as const;
@@ -32,7 +46,7 @@ export const cliCommands: CliCommand[] = [
   { path: ["canvas", "list"], summary: "画布清单：名/节点数/连线数/revision", usage: "toonflow canvas list" },
   { path: ["canvas", "get"], summary: "画布全貌：key/类型/模型/状态/资产 + 无key清单 + 引用过期清单", usage: "toonflow canvas get [--canvas <画布名或ID>]", flags: { canvas: v } },
   { path: ["canvas", "create"], summary: "新建画布", usage: "toonflow canvas create --title <标题> [--route ai-drama|shadiao|auto]", flags: { title: v, route: v }, maxPositional: 1, write: true },
-  { path: ["canvas", "settings"], summary: "项目/画布设置：风格/比例/路线/各币种预算上限（预算仅外部入口可改）", usage: "toonflow canvas settings [--canvas <画布>] [--style <风格>] [--ratio 16:9] [--route ai-drama] [--budget-credits <n|none>] [--budget-rh <n|none>]", flags: { canvas: v, style: v, ratio: v, route: v, palette: v, "budget-credits": v, "budget-rh": v, "require-video-reference": b }, write: true },
+  { path: ["canvas", "settings"], summary: "项目/画布设置：风格/比例/路线/各币种预算上限（预算仅外部入口可改）", usage: "toonflow canvas settings [--canvas <画布>] [--style <风格>] [--ratio 16:9] [--route ai-drama] [--budget-credits <n|none>] [--budget-rh <n|none>] [--budget-local <n|none>]", flags: { canvas: v, style: v, ratio: v, route: v, palette: v, "budget-credits": v, "budget-rh": v, "budget-local": v, "require-video-reference": b }, write: true },
   { path: ["key", "assign"], summary: "存量无key节点按 label 建议 key，dry-run 预览后写入", usage: "toonflow key assign --auto [--dry-run] | key assign --id <节点id> --key <key> [--canvas <画布>] [--dry-run]", flags: { auto: b, "dry-run": b, id: v, key: v, canvas: v, "base-revision": v }, write: true },
   { path: ["node", "list"], summary: "按 key 前缀回读核验节点（前缀默认不含引用实例，--refs 才含）", usage: "toonflow node list [--key E01/] [--config] [--limit 100] [--refs]", flags: { key: v, config: b, limit: v, refs: b } },
   { path: ["node", "get"], summary: "单节点详情与影响面", usage: "toonflow node get --key cast/敖月.常态", flags: { key: v, refs: b } },
@@ -77,7 +91,7 @@ export const cliCommands: CliCommand[] = [
   { path: ["log", "list"], summary: "审计日志（可按 dispatch 过滤）", usage: "toonflow log list [--dispatch <id>] [--limit 50]", flags: { dispatch: v, limit: v } },
   { path: ["log", "get"], summary: "回放单条调用", usage: "toonflow log get <invocation_id>", maxPositional: 1 },
   { path: ["schema", "get"], summary: "命令自描述（usage+flags schema+退出码）", usage: "toonflow schema get node create", maxPositional: 3 },
-  { path: ["agent", "dispatch"], summary: "派单正式入口（客户端调 /api/agent，预算必填，服务端登记 dispatch 并绑 CLI 预算）", usage: "toonflow agent dispatch --prompt-file task.md --budget 300 [--provider <id>] [--model <id>]", flags: { "prompt-file": v, prompt: v, budget: v, provider: v, model: v }, write: true, spend: true },
+  { path: ["agent", "dispatch"], summary: "派单正式入口（客户端调 /api/agent，预算必填且三币种都计，服务端登记 dispatch 并绑 CLI 预算）", usage: "toonflow agent dispatch --prompt-file task.md --budget 300 [--budget-rh <RH币上限>] [--budget-local <本地秒上限>] [--provider <id>] [--model <id>]", flags: { "prompt-file": v, prompt: v, budget: v, "budget-rh": v, "budget-local": v, provider: v, model: v }, write: true, spend: true },
   { path: ["agent", "status"], summary: "派单状态：预算/已用/CLI 调用聚合", usage: "toonflow agent status <dispatch_id> | agent status --dispatch <id>", flags: { dispatch: v }, maxPositional: 1 },
 ];
 

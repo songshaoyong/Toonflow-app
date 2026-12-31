@@ -40,6 +40,8 @@ const inputSchema = z.object({
   budget: z.strictObject({
     maxCalls: z.number().int().min(1).max(100000).optional(),
     maxCredits: z.number().positive().optional(),
+    maxRhCoins: z.number().positive().optional(),
+    maxLocalSeconds: z.number().positive().optional(),
   }).optional(),
 });
 
