@@ -59,6 +59,7 @@ type AgentOptions = {
   goalStart?: { id: string; revision: number };
   canvas?: CanvasContext;
   question?: QuestionContext;
+  cliDispatchId?: string;
   signal?: AbortSignal;
   onCancel?: () => void;
   onCanvasCancel?: (reason: Error) => void;
@@ -84,6 +85,7 @@ export async function run(
     goalStart,
     canvas,
     question,
+    cliDispatchId,
     signal,
     onCancel,
     onCanvasCancel,
@@ -199,7 +201,7 @@ export async function run(
     };
     unregister = registerAgentSession(history.getSessionFile()!, active);
     if (!runId) unregisterRun = registerAgentRun({ runId: active.runId, directory: Promise.resolve(cwd), abort: active.abort, finished: finished.promise });
-    const tools = operation ? [] : await createAgentTools(cwd, canvas, question);
+    const tools = operation ? [] : await createAgentTools(cwd, canvas, question, true, cliDispatchId);
     if (!operation) {
       if (isMemoryEnabled()) {
         const memoryTool = createMemoryTool();
@@ -217,7 +219,7 @@ export async function run(
           return await runDelegatedAgent(run, {
             cwd, parentFile: member.parentFile, name: member.name, task: message.content, message,
             providerId: member.providerId, modelId: member.modelId, thinkingLevel: member.thinkingLevel,
-            canvas, signal: taskSignal, send, onReady, background: !!scheduled,
+            canvas, cliDispatchId, signal: taskSignal, send, onReady, background: !!scheduled,
             onCanvasCancel: reason => { controller.abort(reason); onCanvasCancel?.(reason); },
           });
         } finally { active.waitingForAgent = undefined; }
@@ -229,7 +231,7 @@ export async function run(
       tools.push(await createSubAgentTool({
         cwd, tools, canvas, modelRuntime: runtime, model: runtimeModel, thinkingLevel: effectiveThinkingLevel,
         runTask: (name, task, taskSignal, onProgress) => runDelegatedAgent(run, {
-          cwd, parentFile: file, name, task, providerId, modelId, thinkingLevel, canvas, signal: taskSignal, send, onProgress, background: !!scheduled,
+          cwd, parentFile: file, name, task, providerId, modelId, thinkingLevel, canvas, cliDispatchId, signal: taskSignal, send, onProgress, background: !!scheduled,
           onCanvasCancel: reason => { controller.abort(reason); onCanvasCancel?.(reason); },
         }),
       }));

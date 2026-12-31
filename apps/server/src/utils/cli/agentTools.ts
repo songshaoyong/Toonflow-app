@@ -5,7 +5,7 @@ import { executeCli } from "./service";
 
 // 画布 agent 工具由 CLI 注册表机械生成：工具名=命令组，参数=argv 数组，
 // 执行走与外部 CLI 完全相同的 argv 解析+校验+信封+日志代码路径。无命令不许有工具。
-export function createCliAgentTools(cwd: string): ToolDefinition[] {
+export function createCliAgentTools(cwd: string, dispatchId?: string): ToolDefinition[] {
   const groups = new Map<string, typeof cliCommands>();
   for (const command of cliCommands) {
     if (command.path[0] === "agent") continue; // agent 上下文内禁用自派单
@@ -31,7 +31,7 @@ export function createCliAgentTools(cwd: string): ToolDefinition[] {
       async execute(_id: string, params: unknown, signal?: AbortSignal) {
         signal?.throwIfAborted();
         const parsed = parameters.parse(params);
-        const envelope = await executeCli(cwd, parsed.argv, { actor: "canvas-agent", stdinText: parsed.stdinText });
+        const envelope = await executeCli(cwd, parsed.argv, { actor: "canvas-agent", dispatchId, stdinText: parsed.stdinText });
         return {
           content: [{ type: "text" as const, text: JSON.stringify(envelope) }],
           details: envelope as unknown as Record<string, unknown>,

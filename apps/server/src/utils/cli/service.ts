@@ -6,7 +6,7 @@ import { createAssetDirectory, getAssetsDirectory, moveAsset, readAssetFile, rem
 import { lockWorkspaceFiles, resolveWorkspacePath } from "@/utils/workspace/files";
 import { getMediaPrice, listMediaModels } from "@/utils/media/generation";
 import { createHeadlessCanvasContext, isHeadlessCanvasEnabled } from "@/utils/canvas/headless";
-import { cliCommands, cliHelpText, findCliCommand } from "./registry";
+import { cliCommands, cliCommandHelp, cliHelpText, cliProtocolVersion, cliVersion, commandFlags, findCliCommand, type CliCommand } from "./registry";
 
 // 服务端事务层：CLI 与画布 agent 工具共用同一执行面。
 // 画布 JSON 只有这里（及既有无头执行器/前端保存）能写；key 索引由扫描派生，
@@ -35,6 +35,7 @@ type CliState = {
   decisions: Record<string, any>;
   batches: Record<string, any>;
   runs: any[];
+  dispatches: Record<string, any>;
 };
 
 class CliError extends Error {
@@ -61,6 +62,14 @@ function hashText(text: string) {
   return createHash("sha256").update(text).digest("hex").slice(0, 16);
 }
 
+// 长文本默认截断（--full 时 execute 层不截断信封；摘要层始终给短版，node get 的 data 是全量）。
+function truncateText(text: string, limit = 500) {
+  return text.length > limit ? `${text.slice(0, limit)}…[截断 ${text.length - limit} 字，node get 看全量]` : text;
+}
+
+// bool flag 不吞位置参数（--yes <id> 的 id 仍是位置参数）；未知 flag 在 validateArgs 报错。
+const boolFlagNames = new Set(["json", "help", "full", "dry-run", "yes", "auto", "config", "refs",
+  "all-pending", "all-running", "force", "allow-no-ref", "allow-unknown-price", "require-video-reference"]);
 function parseArgs(rest: string[]) {
   const flags = new Map<string, string[]>();
   const positional: string[] = [];
@@ -74,7 +83,7 @@ function parseArgs(rest: string[]) {
       } else {
         const name = item.slice(2);
         const next = rest[index + 1];
-        if (next !== undefined && !next.startsWith("--")) {
+        if (!boolFlagNames.has(name) && next !== undefined && !next.startsWith("--")) {
           flags.set(name, [...(flags.get(name) ?? []), next]);
           index++;
         } else {
@@ -83,6 +92,8 @@ function parseArgs(rest: string[]) {
       }
     } else if (item === "-j") {
       flags.set("json", ["true"]);
+    } else if (item === "-h") {
+      flags.set("help", ["true"]);
     } else {
       positional.push(item);
     }
@@ -91,6 +102,27 @@ function parseArgs(rest: string[]) {
 }
 
 type Args = ReturnType<typeof parseArgs>;
+
+// 未知 flag/多余位置参数一律报错：花钱命令绝不因拼错 flag 静默真跑（如 run --dryrun）。
+function validateArgs(command: CliCommand, args: Args) {
+  const allowed = commandFlags(command);
+  for (const [name, values] of args.flags) {
+    const kind = allowed[name];
+    if (!kind) {
+      throw new CliError("PARAM_INVALID", `未知参数 --${name}（${command.path.join(" ")}）`,
+        `未扣费；跑 toonflow ${command.path.join(" ")} --help 看可用参数`, 2, true);
+    }
+    if (kind === "value" && values.some(value => value === "true")) {
+      throw new CliError("PARAM_INVALID", `--${name} 缺少值`, `未扣费；用法 ${command.usage}`, 2, true);
+    }
+  }
+  const maxPositional = command.maxPositional ?? 0;
+  if (args.positional.length > maxPositional) {
+    throw new CliError("PARAM_INVALID", `多余参数：${args.positional.slice(maxPositional).join(" ")}`,
+      `未扣费；用法 ${command.usage}`, 2, true);
+  }
+}
+
 const flag = (args: Args, name: string) => args.flags.get(name)?.at(-1);
 const flagAll = (args: Args, name: string) => args.flags.get(name) ?? [];
 const hasFlag = (args: Args, name: string) => args.flags.has(name);
@@ -159,9 +191,9 @@ export class CliService {
   async readState(): Promise<CliState> {
     try {
       const parsed = JSON.parse(await readFile(this.statePath(), "utf8"));
-      return { settings: {}, budgets: {}, usage: {}, quotes: {}, decisions: {}, batches: {}, runs: [], ...parsed };
+      return { settings: {}, budgets: {}, usage: {}, quotes: {}, decisions: {}, batches: {}, runs: [], dispatches: {}, ...parsed };
     } catch {
-      return { settings: {}, budgets: {}, usage: {}, quotes: {}, decisions: {}, batches: {}, runs: [] };
+      return { settings: {}, budgets: {}, usage: {}, quotes: {}, decisions: {}, batches: {}, runs: [], dispatches: {} };
     }
   }
 
@@ -229,17 +261,59 @@ export class CliService {
     }
   }
 
+  // 跨画布原子写：先全校验 revision 并快照原文，再逐个落盘；任一失败回滚已写画布，
+  // 不留第一画布已落盘、第二画布冲突的半成品。
+  async writeCanvases(refs: CanvasRef[]) {
+    const unique = [...new Map(refs.map(ref => [ref.id, ref])).values()];
+    if (unique.length === 1) return this.writeCanvas(unique[0]!);
+    const snapshots: { ref: CanvasRef; path: string; text: string }[] = [];
+    for (const ref of unique) {
+      const { path } = await resolveWorkspacePath(this.cwd, ref.id);
+      const text = await readFile(path, "utf8").catch(() => "");
+      if (hashText(text) !== ref.revision) {
+        throw new CliError("REVISION_CONFLICT", `画布 ${ref.name} 已被修改（当前 revision ${hashText(text)}）`,
+          "未扣费、未写任何画布；可重试：先 canvas get 重读再重跑", 2, true);
+      }
+      snapshots.push({ ref, path, text });
+    }
+    const written: typeof snapshots = [];
+    try {
+      for (const snapshot of snapshots) {
+        const text = `${JSON.stringify(snapshot.ref.canvas, null, 2)}\n`;
+        await writeAtomic(snapshot.path, text);
+        snapshot.ref.revision = hashText(text);
+        written.push(snapshot);
+      }
+    } catch (error) {
+      for (const snapshot of written) {
+        await writeAtomic(snapshot.path, snapshot.text).catch(() => undefined);
+        snapshot.ref.revision = hashText(snapshot.text);
+      }
+      throw new CliError("INTERNAL", `跨画布写入失败已回滚 ${written.length} 个画布：${error instanceof Error ? error.message : String(error)}`,
+        "未扣费；可重试同一命令", 5, true);
+    }
+  }
+
   allNodes(refs: CanvasRef[]): NodeRef[] {
     return refs.flatMap(canvas => canvas.canvas.nodes.map(node => ({ canvas, node, key: nodeKey(node) })));
   }
 
-  selectNodes(refs: CanvasRef[], selectors: string[], options: { generationOnly?: boolean } = {}): NodeRef[] {
+  // 引用实例（跨画布引用节点）与母版身份分离：前缀批量默认排除，--refs 才含；
+  // 精确 key 命中引用实例是显式寻址，照常返回。
+  isRefInstance(item: NodeRef) {
+    return !!item.node.data?.cliRef || item.key.includes("@") || /^E\d+\/ref-/.test(item.key);
+  }
+
+  selectNodes(refs: CanvasRef[], selectors: string[], options: { generationOnly?: boolean; includeRefs?: boolean } = {}): NodeRef[] {
     const all = this.allNodes(refs).filter(item => item.key);
-    if (!selectors.length) return options.generationOnly ? all.filter(item => generationTypes[item.node.type ?? ""]) : all;
+    if (!selectors.length) {
+      const pool = options.includeRefs ? all : all.filter(item => !this.isRefInstance(item));
+      return options.generationOnly ? pool.filter(item => generationTypes[item.node.type ?? ""]) : pool;
+    }
     const matched: NodeRef[] = [];
     for (const selector of selectors) {
       const hits = selector.endsWith("/")
-        ? all.filter(item => item.key.startsWith(selector))
+        ? all.filter(item => item.key.startsWith(selector) && (options.includeRefs || !this.isRefInstance(item)))
         : all.filter(item => item.key === selector);
       if (!hits.length) {
         const near = all.filter(item => item.key.includes(selector.replace(/\/$/, ""))).slice(0, 5).map(item => item.key);
@@ -274,7 +348,7 @@ export class CliService {
     return ref.canvas.edges.filter(edge => edge.target === nodeId && edge.targetHandle === "in");
   }
 
-  nodeSummary(item: NodeRef, config = false) {
+  nodeSummary(item: NodeRef, config = false, full = false) {
     const identity = modelIdentity(item.node);
     const outputs = item.node.data?.outputs && typeof item.node.data.outputs === "object" ? item.node.data.outputs : {};
     const firstOutput = Object.values(outputs)[0] as any;
@@ -284,7 +358,7 @@ export class CliService {
       model: identity ? `${identity.providerId}/${identity.modelId}` : null,
       asset: firstOutput?.value?.url ?? null,
       ...(config ? {
-        prompt: String(item.node.data?.prompt ?? ""), ratio: item.node.data?.ratio ?? null,
+        prompt: full ? String(item.node.data?.prompt ?? "") : truncateText(String(item.node.data?.prompt ?? "")), ratio: item.node.data?.ratio ?? null,
         size: item.node.data?.size ?? null, duration: item.node.data?.duration ?? null,
         resolution: item.node.data?.resolution ?? null, mode: item.node.data?.mode ?? null,
         configHash: configHash(item.node),
@@ -302,7 +376,7 @@ export class CliService {
       keyedNodes: this.allNodes(refs).filter(item => item.key).length,
       headlessEnabled: isHeadlessCanvasEnabled(),
       budgets: state.budgets, usage: state.usage, settings: state.settings,
-      protocolVersion: 1,
+      cliVersion, protocolVersion: cliProtocolVersion,
     };
   }
 
@@ -449,7 +523,7 @@ export class CliService {
       item.node.data = { ...item.node.data, cliKey: entry.key };
       changed.add(item.canvas);
     }
-    for (const ref of changed) await this.writeCanvas(ref);
+    await this.writeCanvases([...changed]);
     return { assigned: plan.filter(item => item.key).length, unassigned: plan.filter(item => !item.key), plan };
   }
 
@@ -473,6 +547,14 @@ export class CliService {
       const mediaType = generationTypes[item.node.type ?? ""];
       const model = await this.resolveModel(modelId, mediaType);
       item.node.data = { ...item.node.data, model: JSON.stringify([model.providerId, model.modelId]) };
+    }
+    const asset = flag(args, "asset");
+    if (asset) {
+      if (item.node.type !== "remote-imageNode") {
+        throw new CliError("PARAM_INVALID", "--asset 只用于 imageNode（本地图节点）",
+          "未扣费；node create --type imageNode --asset <路径> 建图，再 ref create/edge create 连到镜头", 2, true);
+      }
+      item.node.data = { ...item.node.data, outputs: { image: { dataType: "IMAGE", value: { url: asset } } } };
     }
     for (const pair of flagAll(args, "param")) {
       const eq = pair.indexOf("=");
@@ -545,38 +627,38 @@ export class CliService {
     const refs = await this.listCanvasRefs();
     const changed = new Set<CanvasRef>();
     const item = await this.upsertNode(refs, args, changed);
-    if (!hasFlag(args, "dry-run")) for (const ref of changed) await this.writeCanvas(ref, flag(args, "base-revision"));
-    return { dryRun: hasFlag(args, "dry-run"), node: this.nodeSummary(item, true) };
+    if (!hasFlag(args, "dry-run")) await this.writeCanvases([...changed]);
+    return { dryRun: hasFlag(args, "dry-run"), node: this.nodeSummary(item, true, hasFlag(args, "full")) };
   }
 
   async commandNodeUpdate(args: Args) {
     const refs = await this.listCanvasRefs();
-    const items = this.selectNodes(refs, keySelectors(args));
+    const items = this.selectNodes(refs, keySelectors(args), { includeRefs: hasFlag(args, "refs") });
     const changed = new Set<CanvasRef>();
     for (const item of items) {
       await this.applyNodeFields(item, args);
       changed.add(item.canvas);
     }
-    if (!hasFlag(args, "dry-run")) for (const ref of changed) await this.writeCanvas(ref, flag(args, "base-revision"));
-    return { dryRun: hasFlag(args, "dry-run"), updated: items.map(item => this.nodeSummary(item, true)) };
+    if (!hasFlag(args, "dry-run")) await this.writeCanvases([...changed]);
+    return { dryRun: hasFlag(args, "dry-run"), updated: items.map(item => this.nodeSummary(item, true, hasFlag(args, "full"))) };
   }
 
   async commandNodeList(args: Args) {
     const refs = await this.listCanvasRefs();
     const selectors = keySelectors(args);
-    const items = selectors.length ? this.selectNodes(refs, selectors) : this.allNodes(refs).filter(item => item.key);
+    const items = selectors.length ? this.selectNodes(refs, selectors, { includeRefs: hasFlag(args, "refs") }) : this.allNodes(refs).filter(item => item.key && (hasFlag(args, "refs") || !this.isRefInstance(item)));
     const limit = Math.min(Math.max(Number(flag(args, "limit") ?? 100) || 100, 1), 500);
-    return { total: items.length, nodes: items.slice(0, limit).map(item => this.nodeSummary(item, hasFlag(args, "config"))) };
+    return { total: items.length, nodes: items.slice(0, limit).map(item => this.nodeSummary(item, hasFlag(args, "config"), hasFlag(args, "full"))) };
   }
 
   async commandNodeGet(args: Args) {
     const refs = await this.listCanvasRefs();
-    const [item] = this.selectNodes(refs, keySelectors(args));
+    const [item] = this.selectNodes(refs, keySelectors(args), { includeRefs: hasFlag(args, "refs") });
     const referencedBy = this.allNodes(refs)
       .filter(entry => entry.node.data?.cliRef?.fromKey === item!.key)
       .map(entry => entry.key);
     return {
-      ...this.nodeSummary(item!, true),
+      ...this.nodeSummary(item!, true, hasFlag(args, "full")),
       data: item!.node.data,
       incoming: this.incomingEdges(item!.canvas, item!.node.id),
       referencedBy,
@@ -585,7 +667,7 @@ export class CliService {
 
   async commandNodeDelete(args: Args) {
     const refs = await this.listCanvasRefs();
-    const items = this.selectNodes(refs, keySelectors(args));
+    const items = this.selectNodes(refs, keySelectors(args), { includeRefs: hasFlag(args, "refs") });
     const impact = items.map(item => ({
       key: item.key, canvas: item.canvas.name,
       edges: item.canvas.canvas.edges.filter(edge => edge.source === item.node.id || edge.target === item.node.id).length,
@@ -600,7 +682,7 @@ export class CliService {
       item.canvas.canvas.edges = item.canvas.canvas.edges.filter(edge => edge.source !== item.node.id && edge.target !== item.node.id);
       changed.add(item.canvas);
     }
-    for (const ref of changed) await this.writeCanvas(ref);
+    await this.writeCanvases([...changed]);
     return { deleted: impact };
   }
 
@@ -633,6 +715,10 @@ export class CliService {
     for (let index = 0; index < lines.length; index++) {
       const tokens = this.splitLine(lines[index]!);
       try {
+        const lineCommand = cliCommands.find(command => command.path.join(" ") === tokens.slice(0, 2).join(" "));
+        if (lineCommand && ["node create", "node update", "ref create"].includes(lineCommand.path.join(" "))) {
+          validateArgs(lineCommand, parseArgs(tokens.slice(2)));
+        }
         if (tokens[0] === "node" && tokens[1] === "create") {
           const lineArgs = parseArgs(tokens.slice(2));
           const prompt = flag(lineArgs, "prompt") ?? "";
@@ -641,7 +727,7 @@ export class CliService {
           results.push({ line: index + 1, op: "node create", key: item.key, canvas: item.canvas.name });
         } else if (tokens[0] === "node" && tokens[1] === "update") {
           const lineArgs = parseArgs(tokens.slice(2));
-          const items = this.selectNodes(refs, keySelectors(lineArgs));
+          const items = this.selectNodes(refs, keySelectors(lineArgs), { includeRefs: hasFlag(lineArgs, "refs") });
           for (const item of items) {
             await this.applyNodeFields(item, lineArgs);
             changed.add(item.canvas);
@@ -662,9 +748,7 @@ export class CliService {
       }
     }
     const dryRun = hasFlag(args, "dry-run");
-    if (!dryRun) {
-      for (const ref of changed) await this.writeCanvas(ref, flag(args, "base-revision"));
-    }
+    if (!dryRun) await this.writeCanvases([...changed]);
     const result = { dryRun, batchId: batchId ?? null, lines: lines.length, results, warnings, canvases: [...changed].map(ref => ref.name) };
     if (batchId && !dryRun) {
       await this.updateState(current => { current.batches[batchId] = result; });
@@ -740,7 +824,7 @@ export class CliService {
     const refs = await this.listCanvasRefs();
     const changed = new Set<CanvasRef>();
     const created = await this.createRef(refs, args, changed);
-    if (!hasFlag(args, "dry-run")) for (const ref of changed) await this.writeCanvas(ref);
+    if (!hasFlag(args, "dry-run")) await this.writeCanvases([...changed]);
     return { dryRun: hasFlag(args, "dry-run"), ...created };
   }
 
@@ -791,6 +875,7 @@ export class CliService {
       return candidates.find(key => key.endsWith(`.${parsed[2]}`)) ?? candidates[0] ?? null;
     };
     const report: any[] = [];
+    const toWrite: CanvasRef[] = [];
     for (const ref of selected) {
       const nodeIds = new Set(ref.canvas.nodes.map(node => node.id));
       const before = ref.canvas.edges.length;
@@ -917,25 +1002,34 @@ export class CliService {
       }
       if (!dryRun && changed) {
         ref.canvas.edges = edges;
-        await this.writeCanvas(ref);
+        toWrite.push(ref);
       }
       report.push({ canvas: ref.name, edges: before, removedStale: removed, added, refreshed, orderIssues });
     }
+    if (toWrite.length) await this.writeCanvases(toWrite);
     return { dryRun, report };
+  }
+
+  // pending 口径（与即梦一致）：真待生成 = 无产物，或配置相对上次成功已变更。
+  // 存量节点有产物但无 cliConfigHash（CLI 上线前生成的）视为已生成，绝不重报重生成重扣；
+  // 想重做已生成节点必须显式 estimate --force，报价清单会标 force。
+  isPending(item: NodeRef, force = false) {
+    const task = item.node.data?.mediaTask as Record<string, any> | undefined;
+    if (task && ["submitting", "running"].includes(String(task.state))) return false;
+    const outputs = item.node.data?.outputs && typeof item.node.data.outputs === "object" ? item.node.data.outputs : {};
+    if (!Object.keys(outputs).length) return true;
+    if (force) return true;
+    const savedHash = item.node.data?.cliConfigHash;
+    if (!savedHash) return false;
+    return savedHash !== configHash(item.node);
   }
 
   pendingItems(refs: CanvasRef[], args: Args): NodeRef[] {
     const selectors = keySelectors(args);
     const items = hasFlag(args, "all-pending") || !selectors.length
-      ? this.allNodes(refs).filter(item => item.key && generationTypes[item.node.type ?? ""])
-      : this.selectNodes(refs, selectors, { generationOnly: true });
-    return items.filter(item => {
-      const task = item.node.data?.mediaTask as Record<string, any> | undefined;
-      if (task && ["submitting", "running"].includes(String(task.state))) return false;
-      const outputs = item.node.data?.outputs && typeof item.node.data.outputs === "object" ? item.node.data.outputs : {};
-      if (!Object.keys(outputs).length) return true;
-      return item.node.data?.cliConfigHash !== configHash(item.node);
-    });
+      ? this.allNodes(refs).filter(item => item.key && generationTypes[item.node.type ?? ""] && !this.isRefInstance(item))
+      : this.selectNodes(refs, selectors, { generationOnly: true, includeRefs: hasFlag(args, "refs") });
+    return items.filter(item => this.isPending(item, hasFlag(args, "force")));
   }
 
   async priceOf(item: NodeRef): Promise<{ amount: number | null; currency: string; providerId: string; modelId: string }> {
@@ -996,24 +1090,35 @@ export class CliService {
     }
     const quoteToken = `q_${randomUUID().slice(0, 8)}`;
     const invalidCount = lines.filter(line => line.invalid).length;
+    const scope = hasFlag(args, "all-pending") ? "all-pending" : "keys";
+    const force = hasFlag(args, "force");
+    // quote 绑定清单：key+配置哈希+金额的清单哈希，approve/run 核对同一清单，防报A跑B/清单漂移。
+    const manifestHash = hashText(JSON.stringify(lines.map(line => [line.key, line.configHash, line.amount, line.currency])));
+    const generatedTotal = this.allNodes(refs).filter(item => item.key && generationTypes[item.node.type ?? ""]
+      && !this.isRefInstance(item) && !this.isPending(item)).length;
     const state = await this.updateState(current => {
       current.quotes[quoteToken] = {
         keys: lines.map(line => line.key), hashes: Object.fromEntries(lines.map(line => [line.key, line.configHash])),
         totals, amounts: Object.fromEntries(lines.map(line => [line.key, { amount: line.amount, currency: line.currency }])),
         unknownCount: lines.filter(line => line.unknown).length, invalidCount,
+        scope, force, manifestHash,
         approved: false, createdAt: new Date().toISOString(), actor: this.actor,
       };
       return current;
     });
     return {
-      items: lines, totals,
+      items: lines, totals, scope, force, manifestHash,
+      pendingCount: lines.length,
+      alreadyGeneratedExcluded: scope === "all-pending" && !force ? generatedTotal : 0,
       unknownCount: lines.filter(line => line.unknown).length,
       invalidCount,
       budgets: state.budgets, usage: state.usage,
       quoteToken, approved: false,
-      hint: invalidCount
-        ? "有节点参数无效（见 items.invalid），改参后重新 estimate；报价两轮：批准后 credit approve <token>，再 node run"
-        : "报价两轮：本轮只报价不提交；批准后 credit approve <token>，再 node run --quote-token <token>",
+      hint: !lines.length
+        ? "无真待生成节点（已有产物不重报）；改配置或 estimate --force 才重报已生成"
+        : invalidCount
+          ? "有节点参数无效（见 items.invalid），改参后重新 estimate；报价两轮：批准后 credit approve <token>，再 node run"
+          : "报价两轮：本轮只报价不提交；批准后 credit approve <token>，再 node run --quote-token <token>（清单已绑定 quote）",
     };
   }
 
@@ -1025,7 +1130,7 @@ export class CliService {
       quote.approved = true;
       quote.approvedAt = new Date().toISOString();
       quote.approvedBy = this.actor;
-      return { quoteToken: token, approved: true, keys: quote.keys, totals: quote.totals, invalidCount: quote.invalidCount ?? 0 };
+      return { quoteToken: token, approved: true, keys: quote.keys, totals: quote.totals, scope: quote.scope ?? "keys", force: !!quote.force, manifestHash: quote.manifestHash ?? null, invalidCount: quote.invalidCount ?? 0 };
     });
   }
 
@@ -1071,12 +1176,28 @@ export class CliService {
     const state = await this.readState();
     const quote = token ? state.quotes[token] : undefined;
     if (!quote) throw new CliError("QUOTE_STALE", "run 必须带有效 quote-token", "未扣费；先 credit estimate 报价、credit approve 批准", 3, true);
-    if (!quote.approved) throw new CliError("QUOTE_STALE", "报价尚未批准（报价两轮关口）", "未扣费；先 credit approve <token>", 3, true);
+    const dryRun = hasFlag(args, "dry-run");
+    if (!quote.approved && !dryRun) throw new CliError("QUOTE_STALE", "报价尚未批准（报价两轮关口）", "未扣费；先 credit approve <token>", 3, true);
     const refs = await this.listCanvasRefs();
+    // run --all-pending 清单确认：当前真待生成清单必须与 quote 绑定清单完全一致，
+    // 多了/少了都停下重新报价，杜绝照旧报价全量重生成重扣。
+    if (hasFlag(args, "all-pending")) {
+      if (quote.scope !== "all-pending") {
+        throw new CliError("QUOTE_STALE", "run --all-pending 须配 estimate --all-pending 的 quote", "未扣费；重新 credit estimate --all-pending 报价", 3, true);
+      }
+      const currentKeys = this.pendingItems(refs, parseArgs(["--all-pending", ...(quote.force ? ["--force"] : [])])).map(item => item.key).sort();
+      const quotedKeys = [...quote.keys].sort();
+      if (JSON.stringify(currentKeys) !== JSON.stringify(quotedKeys)) {
+        const added = currentKeys.filter(key => !quotedKeys.includes(key));
+        const removed = quotedKeys.filter(key => !currentKeys.includes(key));
+        throw new CliError("QUOTE_STALE", `待生成清单已变（新增 ${added.join("、") || "无"}；已不在待生成 ${removed.join("、") || "无"}）`,
+          "未扣费；重新 credit estimate --all-pending 看新清单再批准", 3, true, false, { added, removed });
+      }
+    }
     const selectors = keySelectors(args);
     const items = selectors.length
-      ? this.selectNodes(refs, selectors, { generationOnly: true })
-      : this.selectNodes(refs, quote.keys, { generationOnly: true });
+      ? this.selectNodes(refs, selectors, { generationOnly: true, includeRefs: hasFlag(args, "refs") })
+      : quote.keys.length ? this.selectNodes(refs, quote.keys, { generationOnly: true, includeRefs: true }) : [];
     for (const item of items) {
       if (!quote.keys.includes(item.key)) {
         throw new CliError("QUOTE_STALE", `${item.key} 不在报价范围内（报A跑B拦截）`, "未扣费；重新 estimate 报价", 3, true);
@@ -1096,13 +1217,8 @@ export class CliService {
     if (this.actor === "canvas-agent" && hasFlag(args, "allow-unknown-price")) {
       throw new CliError("PERMISSION_DENIED", "画布 agent 无权放行未知价格", "未扣费; 等外部入口放行", 3, false);
     }
-    const runnable = items.filter(item => {
-      const task = item.node.data?.mediaTask as Record<string, any> | undefined;
-      if (task && ["submitting", "running"].includes(String(task.state))) return false;
-      const outputs = item.node.data?.outputs && typeof item.node.data.outputs === "object" ? item.node.data.outputs : {};
-      if (Object.keys(outputs).length && item.node.data?.cliConfigHash === configHash(item.node)) return false;
-      return true;
-    });
+    // 与 pending 同口径：有产物（存量无 hash 也算）且配置未变不重提交，除非 quote 是 --force 清单。
+    const runnable = items.filter(item => this.isPending(item, !!quote.force));
     const skipped = items.filter(item => !runnable.includes(item)).map(item => item.key);
     // 预算/记账只算真正提交的节点（跳过的 running/已成功不重复计）。
     const runnableTotals: Record<string, number> = {};
@@ -1117,6 +1233,28 @@ export class CliService {
         throw new CliError("BUDGET_EXCEEDED", `${currency} 预算超限：已用 ${state.usage[currency] ?? 0} + 本次 ${amount} > 上限 ${cap}`,
           "未扣费；调高上限需 song 批准（canvas settings --budget-credits），或缩小范围重新报价", 4, false);
       }
+    }
+    // 派单预算绑 CLI 路径：dispatch 上下文（服务端注入）带上限时，本次 credits 不得超派单剩余。
+    const dispatch = this.dispatchId ? state.dispatches?.[this.dispatchId] : undefined;
+    if (dispatch?.budget?.maxCredits !== undefined) {
+      const used = dispatch.usedCredits ?? 0;
+      const amount = effectiveTotals.credits ?? 0;
+      if (used + amount > dispatch.budget.maxCredits) {
+        throw new CliError("BUDGET_EXCEEDED", `派单预算超限：已用 ${used} + 本次 ${amount} > 上限 ${dispatch.budget.maxCredits}`,
+          "未扣费；缩小范围重新报价，或等 song 调高派单预算（agent 无权自涨）", 4, false);
+      }
+    }
+    if (dispatch?.budget?.maxCalls !== undefined && (dispatch.usedCalls ?? 0) + runnable.length > dispatch.budget.maxCalls) {
+      throw new CliError("BUDGET_EXCEEDED", `派单生成调用超限：已用 ${dispatch.usedCalls ?? 0} + 本次 ${runnable.length} > 上限 ${dispatch.budget.maxCalls}`,
+        "未扣费；缩小范围重新报价", 4, false);
+    }
+    if (dryRun) {
+      return {
+        dryRun: true, approved: !!quote.approved, manifestHash: quote.manifestHash ?? null,
+        wouldSubmit: runnable.map(item => item.key), skipped,
+        totals: effectiveTotals,
+        hint: "dry-run 未消费 quote、未提交、未扣费；批准后去掉 --dry-run 真跑",
+      };
     }
     // quote 原子消费：并发同 token 只有一个能进入提交。
     const consumed = await this.updateState(current => {
@@ -1149,6 +1287,7 @@ export class CliService {
     }
     const changed = new Set(runnable.map(item => item.canvas));
     const freshRefs = await this.listCanvasRefs();
+    const toWrite: CanvasRef[] = [];
     for (const ref of changed) {
       const fresh = freshRefs.find(entry => entry.id === ref.id);
       if (!fresh) continue;
@@ -1156,8 +1295,9 @@ export class CliService {
         const node = fresh.canvas.nodes.find(entry => entry.id === item.node.id);
         if (node) node.data = { ...node.data, cliConfigHash: item.node.data.cliConfigHash };
       }
-      await this.writeCanvas(fresh);
+      toWrite.push(fresh);
     }
+    if (toWrite.length) await this.writeCanvases(toWrite);
     const submittedTotals: Record<string, number> = {};
     for (const entry of submitted) {
       const priced = (quote as any).amounts?.[entry.key];
@@ -1168,8 +1308,13 @@ export class CliService {
       for (const [currency, amount] of Object.entries(chargedTotals)) {
         current.usage[currency] = (current.usage[currency] ?? 0) + amount;
       }
+      if (this.dispatchId && current.dispatches?.[this.dispatchId]) {
+        const record = current.dispatches[this.dispatchId];
+        record.usedCredits = (record.usedCredits ?? 0) + (chargedTotals.credits ?? 0);
+        record.usedCalls = (record.usedCalls ?? 0) + submitted.length;
+      }
       current.runs.push({
-        at: new Date().toISOString(), actor: this.actor,
+        at: new Date().toISOString(), actor: this.actor, dispatchId: this.dispatchId ?? null,
         keys: submitted.map(entry => entry.key), skipped, totals: chargedTotals, quoteToken: token,
         ...(submitError ? { submitError: submitError instanceof Error ? submitError.message : String(submitError) } : {}),
       });
@@ -1197,7 +1342,7 @@ export class CliService {
     if (hasFlag(args, "all-running")) {
       items = this.allNodes(refs).filter(item => item.key && nodeStatus(item.node) === "running");
     } else {
-      items = this.selectNodes(refs, keySelectors(args), { generationOnly: true });
+      items = this.selectNodes(refs, keySelectors(args), { generationOnly: true, includeRefs: hasFlag(args, "refs") });
     }
     const waitSeconds = Math.min(Number(flag(args, "wait") ?? 0) || 0, 900);
     const deadline = Date.now() + waitSeconds * 1000;
@@ -1220,7 +1365,9 @@ export class CliService {
             throw new CliError("SUBMISSION_UNKNOWN", `${unknown.map(entry => entry.key).join("、")} 提交结果不明`,
               "可能已扣费；只用 node result 续查，绝不重提", 6, false, true, { results });
           }
-          return { results, running, hint: running ? "仍在生成，稍后 node result 续查，绝不重提" : "全部终态" };
+          const outDir = flag(args, "out")?.replace(/\/$/, "");
+          const downloaded = outDir && !running ? await this.downloadOutputs(items, outDir) : undefined;
+          return { results, running, ...(downloaded ? { out: outDir, files: downloaded } : {}), hint: running ? "仍在生成，稍后 node result 续查，绝不重提" : "全部终态" };
         }
         await new Promise(resolveDelay => setTimeout(resolveDelay, 5000));
       }
@@ -1231,7 +1378,7 @@ export class CliService {
 
   async commandReset(args: Args) {
     const refs = await this.listCanvasRefs();
-    const items = this.selectNodes(refs, keySelectors(args), { generationOnly: true });
+    const items = this.selectNodes(refs, keySelectors(args), { generationOnly: true, includeRefs: hasFlag(args, "refs") });
     const headless = await createHeadlessCanvasContext(this.cwd, {});
     try {
       const results: any[] = [];
@@ -1291,6 +1438,113 @@ export class CliService {
     } finally {
       headless.dispose();
     }
+  }
+
+  async commandNodeSearch(args: Args) {
+    const keyword = args.positional.join(" ").trim().toLowerCase();
+    if (!keyword) throw new CliError("PARAM_INVALID", "node search 须关键词", "未扣费；例 node search 敖月", 2, true);
+    const refs = await this.listCanvasRefs();
+    const limit = Math.min(Math.max(Number(flag(args, "limit") ?? 50) || 50, 1), 500);
+    const hits = this.allNodes(refs).filter(item => {
+      const haystack = `${item.key} ${nodeLabel(item.node)} ${item.node.type ?? ""} ${String(item.node.data?.prompt ?? "")}`.toLowerCase();
+      return haystack.includes(keyword);
+    });
+    return { keyword, total: hits.length, nodes: hits.slice(0, limit).map(item => this.nodeSummary(item)) };
+  }
+
+  // 产物复制到工作区 out 目录：不覆盖，同名不同内容自动加序号（即梦 out/ 不覆盖规则的简化版）。
+  async downloadOutputs(items: NodeRef[], outDir: string) {
+    const files: any[] = [];
+    for (const item of items) {
+      const outputs = item.node.data?.outputs && typeof item.node.data.outputs === "object" ? item.node.data.outputs : {};
+      for (const [handle, output] of Object.entries(outputs) as [string, any][]) {
+        const url = output?.value?.url;
+        if (typeof url !== "string" || !url || /^https?:\/\//.test(url)) {
+          files.push({ key: item.key, handle, skipped: url ? "远程地址不下载" : "无产物" });
+          continue;
+        }
+        const { path: sourcePath } = await resolveWorkspacePath(this.cwd, url).catch(() => ({ path: "" }));
+        const info = sourcePath ? await stat(sourcePath).catch(() => null) : null;
+        if (!info?.isFile()) {
+          files.push({ key: item.key, handle, source: url, skipped: "源文件不存在" });
+          continue;
+        }
+        const safeKey = (item.key || item.node.id).replace(/[\\/:*?"<>|]/g, "_");
+        const ext = url.includes(".") ? url.slice(url.lastIndexOf(".")) : "";
+        let target = `${outDir}/${safeKey}${ext}`;
+        for (let index = 1; ; index++) {
+          const { path: targetPath } = await resolveWorkspacePath(this.cwd, target, true);
+          const existing = await stat(targetPath).catch(() => null);
+          if (!existing) {
+            await mkdir(dirname(targetPath), { recursive: true });
+            await copyFile(sourcePath, targetPath);
+            files.push({ key: item.key, handle, source: url, path: target, size: info.size });
+            break;
+          }
+          if (existing.size === info.size) {
+            files.push({ key: item.key, handle, source: url, path: target, size: info.size, unchanged: true });
+            break;
+          }
+          target = `${outDir}/${safeKey}.${index}${ext}`;
+        }
+      }
+      if (!Object.keys(outputs).length) files.push({ key: item.key, skipped: "无产物（未生成）" });
+    }
+    return files;
+  }
+
+  async commandNodeDownload(args: Args) {
+    const refs = await this.listCanvasRefs();
+    const items = this.selectNodes(refs, keySelectors(args), { includeRefs: hasFlag(args, "refs") });
+    const outDir = (flag(args, "out") ?? "out").replace(/\/$/, "");
+    return { out: outDir, files: await this.downloadOutputs(items, outDir) };
+  }
+
+  async commandEdgeCreate(args: Args, remove: boolean) {
+    const fromKey = flag(args, "from");
+    const toKey = flag(args, "to");
+    if (!fromKey || !toKey) throw new CliError("PARAM_INVALID", `edge ${remove ? "delete" : "create"} 须 --from 与 --to`, "未扣费；例 edge create --from cast/敖月.常态 --to E01/S03", 2, true);
+    const refs = await this.listCanvasRefs();
+    const [source] = this.selectNodes(refs, [fromKey], { includeRefs: true });
+    const [target] = this.selectNodes(refs, [toKey], { includeRefs: true });
+    if (source!.canvas.id !== target!.canvas.id) {
+      throw new CliError("PARAM_INVALID", `跨画布不能直连（${source!.canvas.name} → ${target!.canvas.name}）`,
+        "未扣费；跨画布用 ref create 建引用节点+连线", 2, true);
+    }
+    const canvas = source!.canvas;
+    const existing = canvas.canvas.edges.filter(edge => edge.source === source!.node.id && edge.target === target!.node.id);
+    if (remove) {
+      if (hasFlag(args, "dry-run") || !hasFlag(args, "yes")) {
+        return { dryRun: true, from: fromKey, to: toKey, canvas: canvas.name, edges: existing.length, hint: "确认后加 --yes 真删连线" };
+      }
+      canvas.canvas.edges = canvas.canvas.edges.filter(edge => !(edge.source === source!.node.id && edge.target === target!.node.id));
+      await this.writeCanvases([canvas]);
+      return { from: fromKey, to: toKey, canvas: canvas.name, removed: existing.length };
+    }
+    if (existing.length) return { from: fromKey, to: toKey, canvas: canvas.name, created: false, edges: existing.length };
+    if (hasFlag(args, "dry-run")) return { dryRun: true, from: fromKey, to: toKey, canvas: canvas.name, created: false };
+    const sourceType = source!.node.type ?? "";
+    canvas.canvas.edges.push({
+      id: randomUUID(), source: source!.node.id, target: target!.node.id,
+      sourceHandle: sourceType.includes("video") ? "video" : sourceType.includes("audio") ? "audio" : sourceType.includes("text") ? "text" : "image",
+      targetHandle: "in",
+    });
+    await this.writeCanvases([canvas]);
+    return { from: fromKey, to: toKey, canvas: canvas.name, created: true };
+  }
+
+  async commandResourceUpload(args: Args) {
+    // 客户端已把本地文件传到工作区（--path），这里验存在/大小/哈希并登记返回可用路径。
+    const path = flag(args, "path") ?? flag(args, "target");
+    if (!path) throw new CliError("PARAM_INVALID", "resource upload 须 --file <本地文件>（客户端上传）或 --path <工作区相对路径>", "未扣费", 2, true);
+    const { path: absolute } = await resolveWorkspacePath(this.cwd, path);
+    const info = await stat(absolute).catch(() => null);
+    if (!info?.isFile()) throw new CliError("TARGET_NOT_FOUND", `工作区文件不存在：${path}`, "未扣费；外部用 resource upload --file <本地文件> 上传", 2, true);
+    const content = await readFile(absolute);
+    return {
+      path, size: info.size, sha256: createHash("sha256").update(content).digest("hex").slice(0, 16),
+      hint: `建图节点：node create --type imageNode --key <key> --asset ${path}，再 ref create/edge create 连镜头`,
+    };
   }
 
   async commandAssetList(args: Args) {
@@ -1522,14 +1776,21 @@ export class CliService {
     const startedAt = new Date().toISOString();
     let envelope: CliEnvelope;
     try {
-      if (!argv.length || argv[0] === "--help" || argv[0] === "help") {
-        envelope = this.ok(invocationId, "help", { help: cliHelpText() });
+      // help 是 agent 学习面：任何位置的 --help/-h 只回帮助，绝不执行命令（batch --help 不挂 stdin）。
+      const helpWords = argv[0] === "help" ? argv.slice(1) : argv;
+      const helpCommand = findCliCommand(helpWords.filter(word => word !== "--help" && word !== "-h"));
+      if (!argv.length || argv[0] === "--help" || argv[0] === "-h" || argv[0] === "help"
+        || argv.includes("--help") || argv.includes("-h")) {
+        const group = helpWords[0] && cliCommands.some(command => command.path[0] === helpWords[0]) ? helpWords[0] : undefined;
+        const exact = helpCommand && helpCommand.rest.length === 0 ? helpCommand.command : null;
+        envelope = this.ok(invocationId, "help", { help: exact ? cliCommandHelp(exact) : cliHelpText(group) });
       } else {
         const found = findCliCommand(argv);
         if (!found) {
           throw new CliError("PARAM_INVALID", `未知命令：${argv.join(" ")}`, "未扣费；跑 toonflow --help 看工作流地图", 2, true);
         }
         const args = parseArgs(found.rest);
+        validateArgs(found.command, args);
         const path = found.command.path.join(" ");
         // 权限分级: 同一个CLI不等于同一权限。批准报价/调预算/决策拍板只有外部真人入口,
         // 画布agent不能自批自涨(设计: agent无权调高自己上限、报价两轮关口)。
@@ -1544,6 +1805,7 @@ export class CliService {
         }
         let data: unknown;
         switch (path) {
+          case "version": data = { cliVersion, protocolVersion: cliProtocolVersion, commands: cliCommands.length }; break;
           case "status": data = await this.commandStatus(); break;
           case "init": data = { workspace: this.cwd, bound: true, hint: "客户端把 server/workspace 写 .toonflow/config.json" }; break;
           case "canvas list": data = await this.commandCanvasList(); break;
@@ -1556,10 +1818,15 @@ export class CliService {
           case "node create": data = await this.commandNodeCreate(args); break;
           case "node update": data = await this.commandNodeUpdate(args); break;
           case "node delete": data = await this.commandNodeDelete(args); break;
+          case "node search": data = await this.commandNodeSearch(args); break;
+          case "node download": data = await this.commandNodeDownload(args); break;
           case "batch": data = await this.commandBatch(args, stdinText); break;
           case "ref create": data = await this.commandRefCreate(args); break;
           case "ref list": data = await this.commandRefList(args); break;
           case "edge sync": data = await this.commandEdgeSync(args); break;
+          case "edge create": data = await this.commandEdgeCreate(args, false); break;
+          case "edge delete": data = await this.commandEdgeCreate(args, true); break;
+          case "resource upload": data = await this.commandResourceUpload(args); break;
           case "credit estimate": data = await this.commandEstimate(args); break;
           case "credit approve": data = await this.commandApprove(args); break;
           case "credit get": {
@@ -1613,12 +1880,27 @@ export class CliService {
             const wanted = args.positional.join(" ");
             const command = cliCommands.find(entry => entry.path.join(" ") === wanted);
             if (!command) throw new CliError("TARGET_NOT_FOUND", `命令不存在：${wanted}`, "未扣费；schema get 后跟完整命令，如 schema get node create", 2, true);
-            data = { ...command, envelope: "{status,data,error,context,nextActions}", exitCodes: "0成功 2参数 3需确认 4预算 5拒绝未扣费 6结果不确定" };
+            data = {
+              ...command, flags: commandFlags(command), maxPositional: command.maxPositional ?? 0,
+              help: cliCommandHelp(command),
+              envelope: "{status,data,error,context,nextActions}", exitCodes: "0成功 2参数 3需确认 4预算 5拒绝未扣费 6结果不确定",
+            };
             break;
           }
           case "agent status": {
-            const entries = (await this.readLog()).filter(entry => entry.dispatchId === args.positional[0]);
-            data = { dispatchId: args.positional[0], calls: entries.length, entries };
+            const dispatchId = args.positional[0] ?? flag(args, "dispatch");
+            if (!dispatchId) throw new CliError("PARAM_INVALID", "agent status 须 dispatch_id", "未扣费；派单时客户端会打印 dispatchId，log list --dispatch <id> 查日志", 2, true);
+            const entries = (await this.readLog()).filter(entry => entry.dispatchId === dispatchId);
+            const state = await this.readState();
+            const dispatch = state.dispatches?.[dispatchId] ?? null;
+            data = {
+              dispatchId, found: !!dispatch || entries.length > 0,
+              budget: dispatch?.budget ?? null,
+              usedCredits: dispatch?.usedCredits ?? 0, usedCalls: dispatch?.usedCalls ?? 0,
+              createdAt: dispatch?.createdAt ?? null,
+              calls: entries.length, entries,
+              ...(dispatch || entries.length ? {} : { hint: "无此派单记录：dispatchId 来自 agent dispatch 输出，旧派单（登记机制上线前）查不到" }),
+            };
             break;
           }
           case "agent dispatch":
@@ -1724,6 +2006,34 @@ export class CliService {
 
 function safeParseMode(raw: unknown) {
   try { return JSON.parse(String(raw)); } catch { return raw; }
+}
+
+/** 派单登记：服务端在 /api/agent 入口创建 dispatch 记录+上下文令牌，预算绑 CLI 路径。
+ * 令牌只存哈希；agent 工具在进程内带 dispatchId，HTTP 入口带令牌才认 canvas-agent 身份。 */
+export async function registerDispatch(cwd: string, dispatchId: string, budget?: { maxCalls?: number; maxCredits?: number }) {
+  const token = randomUUID();
+  const service = new CliService(cwd, "external-ai", dispatchId);
+  await service.updateState(state => {
+    state.dispatches[dispatchId] = {
+      budget: budget ?? null, usedCredits: 0, usedCalls: 0,
+      tokenHash: createHash("sha256").update(token).digest("hex"),
+      createdAt: new Date().toISOString(),
+    };
+  });
+  await service.appendLog({
+    invocationId: randomUUID(), at: new Date().toISOString(), actor: "external-ai",
+    dispatchId, argv: ["agent", "dispatch"], status: "success", exitCode: 0, errorCode: null,
+    budget: budget ?? null,
+  });
+  return token;
+}
+
+export async function verifyDispatchToken(cwd: string, token: string): Promise<string | null> {
+  if (!token) return null;
+  const state = await new CliService(cwd).readState();
+  const hash = createHash("sha256").update(token).digest("hex");
+  const hit = Object.entries(state.dispatches ?? {}).find(([, record]: [string, any]) => record?.tokenHash === hash);
+  return hit ? hit[0] : null;
 }
 
 export async function executeCli(cwd: string, argv: string[], options: { actor?: string; dispatchId?: string; stdinText?: string } = {}) {

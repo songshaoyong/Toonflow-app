@@ -10,6 +10,7 @@ import { thinkingLevels } from "@/lib/modelReasoning";
 import { getAgentModelConfiguration } from "@/agent/runtime/model";
 import { timeZoneSchema } from "@/agent/runtime/schedule";
 import { createHeadlessCanvasContext, isHeadlessCanvasEnabled, promptRequestsCanvas } from "@/utils/canvas/headless";
+import { registerDispatch } from "@/utils/cli/service";
 
 const inputSchema = z.object({
   prompt: z.string().trim(), directory: z.string().min(1),
@@ -96,12 +97,15 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
       u.agent.trackAgentEvent(cwd, options.sessionFile, event);
       if (!res.destroyed && !res.writableEnded) res.write(`${JSON.stringify(event)}\n`);
     };
+    // 派单登记：预算绑 CLI 路径（agent 的 toonflow_* 工具调用带 dispatchId，服务端核对上限），
+    // agent status/log --dispatch <runId> 可查本次派单全部 CLI 调用与用量。
+    if (options.operation !== "compact") await registerDispatch(cwd, runId, budget);
     bridge = canvas ? u.canvas.createCanvasContext(cwd, canvas as CanvasInfo, send, reason => controller.abort(reason)) : undefined;
     questions = u.question.createQuestionContext(cwd, send, stop);
     heartbeat = setInterval(() => {
       if (!res.destroyed && !res.writableEnded && !res.writableNeedDrain) res.write("\n");
     }, 20000);
-    await u.agent.run({ ...options, runId, cwd, canvas: bridge?.context ?? headless?.context, question: questions.context, signal: controller.signal, onCancel: stop }, send);
+    await u.agent.run({ ...options, runId, cwd, canvas: bridge?.context ?? headless?.context, question: questions.context, cliDispatchId: runId, signal: controller.signal, onCancel: stop }, send);
     send({ type: "done" });
   } catch (error) {
     if (!res.headersSent) throw error;

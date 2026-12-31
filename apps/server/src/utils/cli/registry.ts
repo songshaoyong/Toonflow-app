@@ -1,61 +1,84 @@
 // CLI 命令注册表：单一事实源。画布 agent 工具定义由此机械生成，
 // 工具调用与外部 CLI 走同一 argv 解析+校验+信封+日志代码路径（同一个 CLI 原则）。
+// flags 是机器可读 schema：未知 flag 一律报错（绝不静默忽略，尤其花钱命令），
+// bool flag 不吞下一个位置参数。每条命令 --help 由本表生成，help 不执行命令。
+export const cliVersion = "1.1.0";
+export const cliProtocolVersion = 1;
+
+export type CliFlagKind = "value" | "bool";
 export type CliCommand = {
   path: string[];
   summary: string;
   usage: string;
+  flags?: Record<string, CliFlagKind>;
+  maxPositional?: number;
   write?: boolean;
   spend?: boolean;
 };
 
+// 全局开关：所有命令可用。jq/full 由客户端消费，server/workspace/context 由客户端/派单注入。
+export const globalCliFlags: Record<string, CliFlagKind> = {
+  json: "bool", help: "bool", full: "bool",
+  jq: "value", server: "value", workspace: "value", context: "value",
+};
+
+const v = "value" as const;
+const b = "bool" as const;
+
 export const cliCommands: CliCommand[] = [
+  { path: ["version"], summary: "CLI 与协议版本", usage: "toonflow version" },
   { path: ["status"], summary: "服务健康/绑定/预算余量/执行器可用性", usage: "toonflow status" },
-  { path: ["init"], summary: "绑定工作区（返回绑定信息，客户端写 .toonflow/config.json）", usage: "toonflow init --workspace <名> [--server <地址>]" },
+  { path: ["init"], summary: "绑定工作区（返回绑定信息，客户端写 .toonflow/config.json）", usage: "toonflow init --workspace <目录> [--server <地址>] [--provider <id>] [--model <id>]", flags: { provider: v, model: v } },
   { path: ["canvas", "list"], summary: "画布清单：名/节点数/连线数/revision", usage: "toonflow canvas list" },
-  { path: ["canvas", "get"], summary: "画布全貌：key/类型/模型/状态/资产 + 无key清单 + 引用过期清单", usage: "toonflow canvas get [--canvas <画布名或ID>]" },
-  { path: ["canvas", "create"], summary: "新建画布", usage: "toonflow canvas create --title <标题> [--route ai-drama|shadiao|auto]", write: true },
-  { path: ["canvas", "settings"], summary: "项目/画布设置：风格/比例/路线/各币种预算上限", usage: "toonflow canvas settings [--canvas <画布>] [--style <风格>] [--ratio 16:9] [--route ai-drama] [--budget-credits <n|none>] [--budget-rh <n|none>]", write: true },
-  { path: ["key", "assign"], summary: "存量无key节点按 label 建议 key，dry-run 预览后写入", usage: "toonflow key assign --auto [--dry-run] | key assign --id <节点id> --key <key> [--canvas <画布>] [--dry-run]", write: true },
-  { path: ["node", "list"], summary: "按 key 前缀回读核验节点", usage: "toonflow node list [--key E01/] [--config] [--limit 100]" },
-  { path: ["node", "get"], summary: "单节点详情与影响面", usage: "toonflow node get --key cast/敖月.常态" },
-  { path: ["node", "create"], summary: "建节点（带 key 即 upsert 幂等）", usage: "toonflow node create --type image|video|role|scene|prop|text|audio --key <key> --name <名> [--prompt <文>] [--model <模型ID>] [--param k=v] [--canvas <画布>]", write: true },
-  { path: ["node", "update"], summary: "改节点（前缀批量一次事务）", usage: "toonflow node update --key E01/ [--name <名>] [--prompt <文>] [--model <模型ID>] [--param k=v]", write: true },
-  { path: ["node", "delete"], summary: "删节点（先 dry-run 看影响面，--yes 才真删）", usage: "toonflow node delete --key <key> [--dry-run|--yes]", write: true },
-  { path: ["batch"], summary: "stdin 批量编辑事务（无生成/删除，dry-run 预检，batch-id 幂等）", usage: "toonflow batch [--dry-run] [--batch-id <id>] < edits.txt", write: true },
-  { path: ["ref", "create"], summary: "跨画布引用声明：母版→镜头引用节点+连线", usage: "toonflow ref create --from cast/敖月.常态 --to E01/S03 [--ref-order 1] [--policy follow|pin]", write: true },
-  { path: ["ref", "list"], summary: "引用实例清单：来源/版本/过期状态", usage: "toonflow ref list [--key E01/]" },
-  { path: ["edge", "sync"], summary: "连线自愈：按引用外键补边、清失效、校验 {{ref N}} 顺序", usage: "toonflow edge sync [--canvas <画布>] [--dry-run]", write: true },
-  { path: ["credit", "estimate"], summary: "报价：逐项分币种+unknown明说+quote-token，不扣费", usage: "toonflow credit estimate --key cast/ | --all-pending" },
-  { path: ["credit", "approve"], summary: "批准报价（报价两轮关口落命令）", usage: "toonflow credit approve <quote-token>", write: true },
+  { path: ["canvas", "get"], summary: "画布全貌：key/类型/模型/状态/资产 + 无key清单 + 引用过期清单", usage: "toonflow canvas get [--canvas <画布名或ID>]", flags: { canvas: v } },
+  { path: ["canvas", "create"], summary: "新建画布", usage: "toonflow canvas create --title <标题> [--route ai-drama|shadiao|auto]", flags: { title: v, route: v }, maxPositional: 1, write: true },
+  { path: ["canvas", "settings"], summary: "项目/画布设置：风格/比例/路线/各币种预算上限（预算仅外部入口可改）", usage: "toonflow canvas settings [--canvas <画布>] [--style <风格>] [--ratio 16:9] [--route ai-drama] [--budget-credits <n|none>] [--budget-rh <n|none>]", flags: { canvas: v, style: v, ratio: v, route: v, palette: v, "budget-credits": v, "budget-rh": v, "require-video-reference": b }, write: true },
+  { path: ["key", "assign"], summary: "存量无key节点按 label 建议 key，dry-run 预览后写入", usage: "toonflow key assign --auto [--dry-run] | key assign --id <节点id> --key <key> [--canvas <画布>] [--dry-run]", flags: { auto: b, "dry-run": b, id: v, key: v, canvas: v, "base-revision": v }, write: true },
+  { path: ["node", "list"], summary: "按 key 前缀回读核验节点（前缀默认不含引用实例，--refs 才含）", usage: "toonflow node list [--key E01/] [--config] [--limit 100] [--refs]", flags: { key: v, config: b, limit: v, refs: b } },
+  { path: ["node", "get"], summary: "单节点详情与影响面", usage: "toonflow node get --key cast/敖月.常态", flags: { key: v, refs: b } },
+  { path: ["node", "search"], summary: "按关键词搜节点 key/名称/提示词", usage: "toonflow node search <关键词> [--limit 50]", flags: { limit: v }, maxPositional: 8 },
+  { path: ["node", "create"], summary: "建节点（带 key 即 upsert 幂等）", usage: "toonflow node create --type image|video|role|scene|prop|text|audio|imageNode --key <key> --name <名> [--prompt <文>|--prompt-file <文件#锚点>] [--model <模型ID>] [--param k=v] [--asset <工作区图片路径>] [--canvas <画布>] [--dry-run]", flags: { type: v, key: v, name: v, prompt: v, "prompt-file": v, model: v, param: v, asset: v, canvas: v, "dry-run": b, "base-revision": v }, write: true },
+  { path: ["node", "update"], summary: "改节点（前缀批量一次事务，默认不含引用实例）", usage: "toonflow node update --key E01/ [--name <名>] [--prompt <文>] [--model <模型ID>] [--param k=v] [--refs] [--dry-run]", flags: { key: v, name: v, prompt: v, "prompt-file": v, model: v, param: v, refs: b, "dry-run": b, "base-revision": v }, write: true },
+  { path: ["node", "delete"], summary: "删节点（先 dry-run 看影响面，--yes 才真删）", usage: "toonflow node delete --key <key> [--dry-run|--yes] [--refs]", flags: { key: v, "dry-run": b, yes: b, refs: b }, write: true },
+  { path: ["node", "download"], summary: "节点产物复制到工作区 out/（不覆盖，旧版自动改名）", usage: "toonflow node download --key E01/ [--out out/E01] [--refs]", flags: { key: v, out: v, refs: b }, write: true },
+  { path: ["batch"], summary: "stdin 批量编辑事务（无生成/删除，dry-run 预检，batch-id 幂等，跨画布全校验后落盘）", usage: "toonflow batch [--dry-run] [--batch-id <id>] < edits.txt", flags: { "dry-run": b, "batch-id": v, "base-revision": v }, write: true },
+  { path: ["ref", "create"], summary: "跨画布引用声明：母版→镜头引用节点+连线", usage: "toonflow ref create --from cast/敖月.常态 --to E01/S03 [--ref-order 1] [--policy follow|pin] [--dry-run]", flags: { from: v, to: v, "ref-order": v, policy: v, "dry-run": b }, write: true },
+  { path: ["ref", "list"], summary: "引用实例清单：来源/版本/过期状态", usage: "toonflow ref list [--key E01/]", flags: { key: v } },
+  { path: ["edge", "create"], summary: "同画布连线（跨画布用 ref create）", usage: "toonflow edge create --from <key> --to <key> [--dry-run]", flags: { from: v, to: v, canvas: v, "dry-run": b }, write: true },
+  { path: ["edge", "delete"], summary: "删同画布连线（--yes 才真删）", usage: "toonflow edge delete --from <key> --to <key> [--dry-run|--yes]", flags: { from: v, to: v, canvas: v, "dry-run": b, yes: b }, write: true },
+  { path: ["edge", "sync"], summary: "连线自愈：按引用外键补边、清失效、校验 {{ref N}} 顺序", usage: "toonflow edge sync [--canvas <画布>] [--dry-run]", flags: { canvas: v, "dry-run": b }, write: true },
+  { path: ["credit", "estimate"], summary: "报价：只报真待生成（未生成/配置变更；存量有产物不重报），逐项分币种+quote-token 绑定清单，不扣费", usage: "toonflow credit estimate --key cast/ | --all-pending [--force 重报已生成] [--allow-no-ref]", flags: { key: v, "all-pending": b, force: b, "allow-no-ref": b, refs: b } },
+  { path: ["credit", "approve"], summary: "批准报价（仅外部入口；画布 agent 自批被服务端拒绝）", usage: "toonflow credit approve <quote-token>", flags: { "quote-token": v }, maxPositional: 1, write: true },
   { path: ["credit", "get"], summary: "账本实扣与各币种预算余量", usage: "toonflow credit get" },
   { path: ["credit", "runs"], summary: "生成流水", usage: "toonflow credit runs" },
-  { path: ["node", "run"], summary: "提交生成（须 quote-token 已批准，硬门禁校验）", usage: "toonflow node run --key E01/ --quote-token <t> [--wait 480] [--allow-no-ref]", write: true, spend: true },
-  { path: ["node", "result"], summary: "续查生成结果，只查不重提", usage: "toonflow node result --key E01/ | --all-running [--wait 480]" },
-  { path: ["node", "reset"], summary: "释放卡死节点，绝不重提", usage: "toonflow node reset --key E01/S03", write: true },
-  { path: ["node", "tool", "list"], summary: "节点函数清单（核心节点）", usage: "toonflow node tool list --key cast/敖月.常态" },
-  { path: ["node", "tool", "run"], summary: "调用节点函数（生成类禁止，须 estimate/run）", usage: "toonflow node tool run --key <key> --tool node:setPrompt --args-json '{\"prompt\":\"...\"}'", write: true },
-  { path: ["asset", "list"], summary: "全局素材库清单/搜索", usage: "toonflow asset list [--query <词>] [--limit 50]" },
-  { path: ["asset", "import"], summary: "全局素材导入当前工作区", usage: "toonflow asset import --path <素材库相对路径> [--target <工作区相对路径>]", write: true },
-  { path: ["asset", "read"], summary: "读素材文本/文件信息+revision", usage: "toonflow asset read --path <素材库相对路径>" },
-  { path: ["asset", "create"], summary: "新建素材（不覆盖）", usage: "toonflow asset create --path <路径> --source <工作区相对文件>", write: true },
-  { path: ["asset", "update"], summary: "替换素材（须revision）", usage: "toonflow asset update --path <路径> --source <工作区相对文件> --revision <sha256>", write: true },
-  { path: ["asset", "mkdir"], summary: "新建素材文件夹", usage: "toonflow asset mkdir --path <路径>", write: true },
-  { path: ["asset", "move"], summary: "移动/重命名素材", usage: "toonflow asset move --path <路径> --target <新路径>", write: true },
-  { path: ["asset", "delete"], summary: "删除素材（须--yes，agent禁用）", usage: "toonflow asset delete --path <路径> --yes", write: true },
-  { path: ["skill", "create"], summary: "新建技能/资料文件（不覆盖）", usage: "toonflow skill create <技能名> --content <文>|--content-file <工作区文件> [--scope workspace|global] [--path references/x.md]", write: true },
-  { path: ["skill", "update"], summary: "修改技能/资料文件", usage: "toonflow skill update <技能名> --content <文> [--scope workspace|global] [--path references/x.md]", write: true },
+  { path: ["node", "run"], summary: "提交生成（须 quote-token 已批准且清单未变，硬门禁校验；--dry-run 只预检不消费报价不扣费）", usage: "toonflow node run --key E01/ --quote-token <t> [--wait 480] [--allow-no-ref] [--dry-run] | node run --all-pending --quote-token <t>", flags: { key: v, "quote-token": v, wait: v, "allow-no-ref": b, "allow-unknown-price": b, "dry-run": b, "all-pending": b, refs: b, out: v }, write: true, spend: true },
+  { path: ["node", "result"], summary: "续查生成结果，只查不重提；--out 把产物复制到工作区目录", usage: "toonflow node result --key E01/ | --all-running [--wait 480] [--out out/E01]", flags: { key: v, "all-running": b, wait: v, out: v, refs: b } },
+  { path: ["node", "reset"], summary: "释放卡死节点，绝不重提", usage: "toonflow node reset --key E01/S03", flags: { key: v, refs: b }, write: true },
+  { path: ["node", "tool", "list"], summary: "节点函数清单（核心节点，含沙雕节点）", usage: "toonflow node tool list --key cast/敖月.常态", flags: { key: v } },
+  { path: ["node", "tool", "run"], summary: "调用节点函数（生成类禁止，须 estimate/run）", usage: "toonflow node tool run --key <key> --tool node:setPrompt --args-json '{\"prompt\":\"...\"}'", flags: { key: v, tool: v, "args-json": v }, write: true },
+  { path: ["resource", "upload"], summary: "上传本地文件到工作区 assets/uploads 并登记（客户端传文件，服务端验大小/哈希）", usage: "toonflow resource upload --file <本地文件> [--target assets/uploads/<名>]", flags: { file: v, path: v, target: v }, write: true },
+  { path: ["asset", "list"], summary: "全局素材库清单/搜索", usage: "toonflow asset list [--query <词>] [--limit 50]", flags: { query: v, limit: v } },
+  { path: ["asset", "import"], summary: "全局素材导入当前工作区", usage: "toonflow asset import --path <素材库相对路径> [--target <工作区相对路径>]", flags: { path: v, target: v }, write: true },
+  { path: ["asset", "read"], summary: "读素材文本/文件信息+revision", usage: "toonflow asset read --path <素材库相对路径>", flags: { path: v } },
+  { path: ["asset", "create"], summary: "新建素材（不覆盖）", usage: "toonflow asset create --path <路径> --source <工作区相对文件>", flags: { path: v, source: v, content: v }, write: true },
+  { path: ["asset", "update"], summary: "替换素材（须revision）", usage: "toonflow asset update --path <路径> --source <工作区相对文件> --revision <sha256>", flags: { path: v, source: v, content: v, revision: v }, write: true },
+  { path: ["asset", "mkdir"], summary: "新建素材文件夹", usage: "toonflow asset mkdir --path <路径>", flags: { path: v }, write: true },
+  { path: ["asset", "move"], summary: "移动/重命名素材", usage: "toonflow asset move --path <路径> --target <新路径>", flags: { path: v, target: v }, write: true },
+  { path: ["asset", "delete"], summary: "删除素材（须--yes，agent禁用）", usage: "toonflow asset delete --path <路径> --yes", flags: { path: v, yes: b }, write: true },
+  { path: ["skill", "create"], summary: "新建技能/资料文件（不覆盖）", usage: "toonflow skill create <技能名> --content <文>|--content-file <工作区文件> [--scope workspace|global] [--path references/x.md]", flags: { content: v, "content-file": v, scope: v, path: v, name: v }, maxPositional: 1, write: true },
+  { path: ["skill", "update"], summary: "修改技能/资料文件", usage: "toonflow skill update <技能名> --content <文> [--scope workspace|global] [--path references/x.md]", flags: { content: v, "content-file": v, scope: v, path: v, name: v }, maxPositional: 1, write: true },
   { path: ["skill", "list"], summary: "技能清单（全局+工作区）", usage: "toonflow skill list" },
-  { path: ["skill", "get"], summary: "读技能正文（带内容哈希）", usage: "toonflow skill get <技能名> [--path references/x.md]" },
-  { path: ["model", "list"], summary: "模型目录（多供应商统一）", usage: "toonflow model list [--type image|video|audio]" },
-  { path: ["model", "describe"], summary: "模型能力：模式/比例/分辨率/时长/参考上限", usage: "toonflow model describe <模型ID>" },
-  { path: ["decision", "create"], summary: "决策卡片（选项+计费说明+推荐）", usage: "toonflow decision create --title <标题> --option \"标题|说明|recommended\"", write: true },
-  { path: ["decision", "resolve"], summary: "记录决策选择", usage: "toonflow decision resolve <id> --choice 1", write: true },
-  { path: ["decision", "get"], summary: "查决策卡片", usage: "toonflow decision get <id>" },
-  { path: ["log", "list"], summary: "审计日志（可按 dispatch 过滤）", usage: "toonflow log list [--dispatch <id>] [--limit 50]" },
-  { path: ["log", "get"], summary: "回放单条调用", usage: "toonflow log get <invocation_id>" },
-  { path: ["schema", "get"], summary: "命令自描述", usage: "toonflow schema get node create" },
-  { path: ["agent", "dispatch"], summary: "派单正式入口（客户端调 /api/agent，预算必填）", usage: "toonflow agent dispatch --prompt-file task.md --budget 300 --provider <id> --model <id>", write: true, spend: true },
-  { path: ["agent", "status"], summary: "派单日志聚合状态", usage: "toonflow agent status <dispatch_id>" },
+  { path: ["skill", "get"], summary: "读技能正文（带内容哈希）", usage: "toonflow skill get <技能名> [--path references/x.md]", flags: { path: v, name: v }, maxPositional: 1 },
+  { path: ["model", "list"], summary: "模型目录（多供应商统一）", usage: "toonflow model list [--type image|video|audio]", flags: { type: v } },
+  { path: ["model", "describe"], summary: "模型能力：模式/比例/分辨率/时长/参考上限", usage: "toonflow model describe <模型ID>", flags: { model: v }, maxPositional: 1 },
+  { path: ["decision", "create"], summary: "决策卡片（选项+计费说明+推荐）", usage: "toonflow decision create --title <标题> --option \"标题|说明|recommended\"", flags: { title: v, option: v }, write: true },
+  { path: ["decision", "resolve"], summary: "记录决策选择（仅外部入口）", usage: "toonflow decision resolve <id> --choice 1", flags: { choice: v }, maxPositional: 1, write: true },
+  { path: ["decision", "get"], summary: "查决策卡片", usage: "toonflow decision get <id>", maxPositional: 1 },
+  { path: ["log", "list"], summary: "审计日志（可按 dispatch 过滤）", usage: "toonflow log list [--dispatch <id>] [--limit 50]", flags: { dispatch: v, limit: v } },
+  { path: ["log", "get"], summary: "回放单条调用", usage: "toonflow log get <invocation_id>", maxPositional: 1 },
+  { path: ["schema", "get"], summary: "命令自描述（usage+flags schema+退出码）", usage: "toonflow schema get node create", maxPositional: 3 },
+  { path: ["agent", "dispatch"], summary: "派单正式入口（客户端调 /api/agent，预算必填，服务端登记 dispatch 并绑 CLI 预算）", usage: "toonflow agent dispatch --prompt-file task.md --budget 300 [--provider <id>] [--model <id>]", flags: { "prompt-file": v, prompt: v, budget: v, provider: v, model: v }, write: true, spend: true },
+  { path: ["agent", "status"], summary: "派单状态：预算/已用/CLI 调用聚合", usage: "toonflow agent status <dispatch_id> | agent status --dispatch <id>", flags: { dispatch: v }, maxPositional: 1 },
 ];
 
 export function findCliCommand(argv: string[]) {
@@ -64,17 +87,36 @@ export function findCliCommand(argv: string[]) {
   return hit ? { command: hit, rest: argv.slice(hit.path.length) } : null;
 }
 
-export function cliHelpText() {
+export function commandFlags(command: CliCommand): Record<string, CliFlagKind> {
+  return { ...globalCliFlags, ...(command.flags ?? {}) };
+}
+
+export function cliCommandHelp(command: CliCommand) {
+  const flags = Object.entries(command.flags ?? {})
+    .map(([name, kind]) => `  --${name}${kind === "value" ? " <值>" : ""}`)
+    .join("\n");
+  return [
+    `toonflow ${command.path.join(" ")} — ${command.summary}`,
+    `用法: ${command.usage}`,
+    flags ? `参数:\n${flags}` : "参数: 无（通用开关除外）",
+    "通用: -j/--json JSON信封 / --jq <路径> 取字段 / --full 不截断 / --help 本帮助（不执行）",
+    ...(command.spend ? ["花钱命令: 先 credit estimate 报价 → credit approve 批准 → 再 run；--dry-run 只预检"] : []),
+  ].join("\n");
+}
+
+export function cliHelpText(group?: string) {
+  const commands = group ? cliCommands.filter(command => command.path[0] === group) : cliCommands;
   const lines = [
     "toonflow — Toonflow 画布 CLI（画布 agent 与外部 AI 同一个命令面）",
     "",
     "工作流: init 绑定 → model list 查模型 → batch 建卡 → node list 核对 → key assign 补key",
-    "        → credit estimate 报价 → credit approve 批准 → node run 生成 → node result 续查",
+    "        → credit estimate 报价（只报真待生成） → credit approve 批准 → node run 生成 → node result 续查",
     "等待建议: 图片约40-60s/张，视频约79s起；run/result 用 --wait 480",
+    "每条命令 --help 看参数（不执行）；未知 flag 直接报错，绝不静默忽略",
     "",
-    ...cliCommands.map(command => `  ${command.usage.padEnd(72)} # ${command.summary}`),
+    ...commands.map(command => `  ${command.usage.padEnd(72)} # ${command.summary}`),
     "",
-    "通用: -j JSON信封 / --dry-run 预检 / --key 可重复逗号分隔、以/结尾为前缀 / 错误含扣费·重试·下一步三答",
+    "通用: -j JSON信封 / --jq <路径> / --full 不截断 / --dry-run 预检 / --key 可重复逗号分隔、以/结尾为前缀（默认不含引用实例，--refs 才含）",
   ];
   return lines.join("\n");
 }

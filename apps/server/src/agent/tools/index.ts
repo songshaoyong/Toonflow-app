@@ -214,9 +214,9 @@ export function createAgentToolContext(cwd: string, config: Record<string, unkno
 // 管理员自己安装的第三方工具不在此列。以后给抓取加上内网地址拦截、给素材库按账号隔离后，再逐个放开；新增内置工具时要先判断是否该加进来。
 const multiTenantBlockedTools = new Set(["pluginDeveloper", "browser", "webFetch", "assetOperator", "ffmpeg"]);
 
-export async function createAgentTools(cwd: string, canvas?: CanvasContext, question?: QuestionContext, includeMcp = true): Promise<ToolDefinition[]> {
+export async function createAgentTools(cwd: string, canvas?: CanvasContext, question?: QuestionContext, includeMcp = true, dispatchId?: string): Promise<ToolDefinition[]> {
   // 多租户下插件由管理员在插件市场统一安装，对话里不提供“自己装插件”的工具，也不接外部 MCP 服务。
-  const tools = [...(isMultiTenantEnabled() ? [] : createPluginMarketTools(question)), ...createCliAgentTools(cwd)];
+  const tools = [...(isMultiTenantEnabled() ? [] : createPluginMarketTools(question)), ...createCliAgentTools(cwd, dispatchId)];
   const context = createAgentToolContext(cwd, {}, canvas, question);
   type Source = { kind: "node" | "tool" | "mcp"; name: string; revision: string; loadError?: string };
   const batches: { source: Source; definitions: ToolDefinition[] }[] = [];
@@ -257,10 +257,15 @@ export async function createAgentTools(cwd: string, canvas?: CanvasContext, ques
   for (const item of nodeServices) {
     await stage({ ...item, kind: "node" }, async () => {
       const { plugin, metadata, config } = await loadNodeServerTool(item.name, item.revision);
-      return { definitions: await plugin.createTools({ ...context, config }), prompt: metadata.prompt };
+      return { definitions: await plugin.createTools({ ...context, config: item.name === "workspace" ? { ...config, readOnly: true } : config }), prompt: metadata.prompt };
     });
   }
   for (const item of await listTools()) {
+    // 旧 canvas/workspace 工具退役落代码（不靠部署目录 .disabled 标记，新部署不复活）：
+    // canvas 写/生成面全退，画布操作只走 toonflow_* CLI 工具（同一命令面+预算门禁，
+    // 沙雕等节点函数经 node tool list/run 调用）；workspace 只保留最小只读（读/列/搜素材与技能），
+    // 写/编辑/下载文件能力退役，防直写画布 JSON 绕门禁。
+    if (item.name === "canvas") continue;
     if (!item.enabled || (isMultiTenantEnabled() && multiTenantBlockedTools.has(item.name))) continue;
     if (nodeServices.some(node => node.name === item.name)) {
       recordToolIssue("tool", item.name, item.revision, translateMessage("同名节点已声明配套工具，独立工具未装配"));
