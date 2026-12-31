@@ -746,21 +746,33 @@ export class CliService {
     const refs = await this.listCanvasRefs();
     const selectors = keySelectors(args);
     const sources = new Map(this.allNodes(refs).filter(item => item.key).map(item => [item.key, item]));
-    const items = this.allNodes(refs).filter(item => item.node.data?.cliRef)
-      .filter(item => !selectors.length || selectors.some(selector => selector.endsWith("/") ? item.key.startsWith(selector) : item.key === selector));
-    return {
-      refs: items.map(item => {
-        const cliRef = item.node.data.cliRef;
-        const source = sources.get(cliRef.fromKey);
-        const sourceOutputs = source?.node.data?.outputs ?? {};
-        const currentVersion = hashText(JSON.stringify(sourceOutputs));
-        return {
-          key: item.key, from: cliRef.fromKey, policy: cliRef.policy, refOrder: cliRef.refOrder,
-          stale: currentVersion !== cliRef.mainVersion,
-          sourceExists: !!source,
-        };
-      }),
-    };
+    const match = (key: string) => !selectors.length
+      || selectors.some(selector => selector.endsWith("/") ? key.startsWith(selector) : key === selector);
+    const entries = new Map<string, any>();
+    for (const item of this.allNodes(refs).filter(entry => entry.node.data?.cliRef)) {
+      const cliRef = item.node.data.cliRef;
+      const source = sources.get(cliRef.fromKey);
+      const currentVersion = hashText(JSON.stringify(source?.node.data?.outputs ?? {}));
+      entries.set(item.key, {
+        key: item.key, from: cliRef.fromKey, policy: cliRef.policy, refOrder: cliRef.refOrder,
+        stale: currentVersion !== cliRef.mainVersion,
+        sourceExists: !!source,
+      });
+    }
+    // 存量引用声明在目标 cliRefs 上（edge sync 回填），同样列出。
+    for (const item of this.allNodes(refs)) {
+      const declarations = Array.isArray(item.node.data?.cliRefs) ? item.node.data.cliRefs : [];
+      for (const declaration of declarations) {
+        if (entries.has(declaration.refKey)) continue;
+        const source = sources.get(declaration.fromKey);
+        entries.set(declaration.refKey, {
+          key: declaration.refKey, from: declaration.fromKey, policy: declaration.policy,
+          refOrder: declaration.refOrder, to: item.key,
+          stale: false, sourceExists: !!source,
+        });
+      }
+    }
+    return { refs: [...entries.values()].filter(entry => match(entry.key) || (entry.to && match(entry.to))) };
   }
 
   async commandEdgeSync(args: Args) {
@@ -791,7 +803,23 @@ export class CliService {
           }).filter(Boolean);
           if (derived.length) {
             declarations = derived;
-            if (!dryRun) { node.data = { ...node.data, cliRefs: declarations }; changed = true; }
+            if (!dryRun) {
+              node.data = { ...node.data, cliRefs: declarations };
+              changed = true;
+              for (const declaration of declarations as any[]) {
+                const reference = byKey.get(declaration.refKey);
+                const source = byKey.get(declaration.fromKey);
+                if (reference && source && reference.node.id !== source.node.id && !reference.node.data?.cliRef) {
+                  reference.node.data = {
+                    ...reference.node.data,
+                    cliRef: {
+                      fromKey: declaration.fromKey, policy: declaration.policy, refOrder: declaration.refOrder,
+                      mainVersion: hashText(JSON.stringify(source.node.data?.outputs ?? {})), stale: false,
+                    },
+                  };
+                }
+              }
+            }
           }
         }
         for (const declaration of declarations) {
@@ -1427,8 +1455,18 @@ export class CliService {
         return [{ argv: ["canvas", "get"], reason: "回读画布全貌" }];
       case "status":
         return [{ argv: ["canvas", "list"], reason: "看画布清单" }];
+      case "ref list":
+        return [{ argv: ["edge", "sync", "--dry-run"], reason: "校验引用连线与过期状态" }];
+      case "node create":
+      case "node update":
+        return [{ argv: ["credit", "estimate", "--all-pending"], reason: "报价待生成范围" }];
+      case "canvas list":
+        return [{ argv: ["canvas", "get"], reason: "看画布全貌与无 key 清单" }];
+      case "credit get":
+      case "credit runs":
+        return [{ argv: ["log", "list"], reason: "审计日志回放" }];
       default:
-        return [];
+        return [{ argv: ["canvas", "get"], reason: "回读画布全貌" }];
     }
   }
 }
