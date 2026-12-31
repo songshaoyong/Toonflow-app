@@ -1388,7 +1388,12 @@ export class CliService {
 
   async commandSkillWrite(args: Args, create: boolean) {
     const name = args.positional[0] ?? flag(args, "name");
-    const content = flag(args, "content");
+    let content = flag(args, "content");
+    const contentFile = flag(args, "content-file");
+    if (content === undefined && contentFile) {
+      const { path } = await resolveWorkspacePath(this.cwd, contentFile);
+      content = await readFile(path, "utf8");
+    }
     if (!name || /[\\/]/.test(name) || content === undefined) {
       throw new CliError("PARAM_INVALID", `skill ${create ? "create" : "update"} 须技能名与 --content`, "未扣费；先 skill list/get", 2, true);
     }

@@ -42,7 +42,7 @@ export const cliCommands: CliCommand[] = [
   { path: ["asset", "mkdir"], summary: "新建素材文件夹", usage: "toonflow asset mkdir --path <路径>", write: true },
   { path: ["asset", "move"], summary: "移动/重命名素材", usage: "toonflow asset move --path <路径> --target <新路径>", write: true },
   { path: ["asset", "delete"], summary: "删除素材（须--yes，agent禁用）", usage: "toonflow asset delete --path <路径> --yes", write: true },
-  { path: ["skill", "create"], summary: "新建技能/资料文件（不覆盖）", usage: "toonflow skill create <技能名> --content <文> [--scope workspace|global] [--path references/x.md]", write: true },
+  { path: ["skill", "create"], summary: "新建技能/资料文件（不覆盖）", usage: "toonflow skill create <技能名> --content <文>|--content-file <工作区文件> [--scope workspace|global] [--path references/x.md]", write: true },
   { path: ["skill", "update"], summary: "修改技能/资料文件", usage: "toonflow skill update <技能名> --content <文> [--scope workspace|global] [--path references/x.md]", write: true },
   { path: ["skill", "list"], summary: "技能清单（全局+工作区）", usage: "toonflow skill list" },
   { path: ["skill", "get"], summary: "读技能正文（带内容哈希）", usage: "toonflow skill get <技能名> [--path references/x.md]" },
