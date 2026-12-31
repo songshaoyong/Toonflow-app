@@ -1399,7 +1399,7 @@ export class CliService {
     }
     const relPath = flag(args, "path") ?? "SKILL.md";
     if (relPath.includes("..")) throw new CliError("PARAM_INVALID", "skill path 不能越出技能目录", "未扣费", 2, false);
-    if (relPath === "SKILL.md" && !/^---[\s\S]*?name:\s*\S+[\s\S]*?description:\s*\S+/m.test(content)) {
+    if (relPath === "SKILL.md" && !/^\uFEFF?---[\s\S]*?name:\s*\S+[\s\S]*?description:\s*\S+/m.test(content)) {
       throw new CliError("PARAM_INVALID", "SKILL.md 须含 frontmatter name 与 description", "未扣费", 2, true);
     }
     const scope = flag(args, "scope") ?? (create ? "workspace" : undefined);
