@@ -781,6 +781,13 @@ export class CliService {
     const selected = wanted ? [this.pickCanvas(refs, args)] : refs;
     const dryRun = hasFlag(args, "dry-run");
     const byKey = new Map(this.allNodes(refs).filter(item => item.key).map(item => [item.key, item]));
+    // 存量引用节点 key 形如 E01/ref-<名>.<变体>，母版在 cast/scene/prop 下同名。
+    const resolveMaster = (refKey: string): string | null => {
+      const parsed = /^E\d+\/ref-(.+)\.([^.]+)$/.exec(refKey);
+      if (!parsed) return null;
+      const candidates = [...byKey.keys()].filter(key => new RegExp(`^(cast|scene|prop)/${parsed[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.`).test(key));
+      return candidates.find(key => key.endsWith(`.${parsed[2]}`)) ?? candidates[0] ?? null;
+    };
     const report: any[] = [];
     for (const ref of selected) {
       const nodeIds = new Set(ref.canvas.nodes.map(node => node.id));
@@ -798,7 +805,7 @@ export class CliService {
           const derived = incomingEdges.map((edge, index) => {
             const sourceNode = ref.canvas.nodes.find(entry => entry.id === edge.source);
             const sourceKey = sourceNode ? nodeKey(sourceNode) : "";
-            const fromKey = sourceNode?.data?.cliRef?.fromKey ?? sourceKey;
+            const fromKey = sourceNode?.data?.cliRef?.fromKey ?? resolveMaster(sourceKey) ?? sourceKey;
             return sourceKey && fromKey ? { fromKey, refKey: sourceKey, refOrder: Number(sourceNode?.data?.cliRef?.refOrder ?? index + 1), policy: sourceNode?.data?.cliRef?.policy ?? "follow" } : null;
           }).filter(Boolean);
           if (derived.length) {
@@ -823,6 +830,27 @@ export class CliService {
           }
         }
         for (const declaration of declarations) {
+          if (declaration.fromKey === declaration.refKey) {
+            const master = resolveMaster(declaration.refKey);
+            if (master) {
+              declaration.fromKey = master;
+              if (!dryRun) {
+                node.data = { ...node.data, cliRefs: declarations };
+                const referenceNode = byKey.get(declaration.refKey);
+                if (referenceNode && referenceNode.node.data?.cliRef?.fromKey === declaration.refKey) {
+                  const source = byKey.get(master);
+                  referenceNode.node.data = {
+                    ...referenceNode.node.data,
+                    cliRef: {
+                      ...referenceNode.node.data.cliRef, fromKey: master,
+                      mainVersion: hashText(JSON.stringify(source?.node.data?.outputs ?? {})),
+                    },
+                  };
+                }
+                changed = true;
+              }
+            }
+          }
           const reference = byKey.get(declaration.refKey);
           const source = byKey.get(declaration.fromKey);
           if (!reference || reference.canvas.id !== ref.id) {
