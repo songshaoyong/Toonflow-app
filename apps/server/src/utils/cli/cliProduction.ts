@@ -335,7 +335,7 @@ export async function commandVoiceAssign(svc: CliService, args: Args) {
     throw new CliError("PARAM_INVALID", `voice assign 须 --key cast/<实体> 或 cast/<实体>.<变体>（收到 ${key || "空"}）`,
       "未扣费；例 voice assign --key cast/敖月 --voice 清亮少年音、语速偏快", 2, true);
   }
-  if (parseAssetKey(key)!.type !== "cast" && parseEntityKey(key)?.type !== "cast") {
+  if ((parseAssetKey(key)?.type ?? parseEntityKey(key)?.type) !== "cast") {
     throw new CliError("PARAM_INVALID", "音色只登记角色（cast）", "未扣费；场景/道具不绑音色", 2, true);
   }
   if (!voice) throw new CliError("PARAM_INVALID", "voice assign 须 --voice <音色描述>", "未扣费；例 --voice 清亮少年音、语速偏快、带笑意", 2, true);
