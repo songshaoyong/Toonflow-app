@@ -105,23 +105,26 @@ export async function commandFrames(svc: CliService, args: Args) {
           const at = Math.min(index * every + every / 2, Math.max(probe.duration - 0.05, 0));
           const file = join(tmpDir, `tile-${String(tiles.length).padStart(3, "0")}.png`);
           await svc.runLocalTool(tools.ffmpeg, ["-y", "-ss", String(at), "-i", input.absolute,
-            "-frames:v", "1", "-vf", "scale=480:270:force_original_aspect_ratio=decrease,pad=480:270:(ow-iw)/2:(oh-ih)/2", file]);
+            "-frames:v", "1", "-vf", "scale=472:262:force_original_aspect_ratio=decrease,pad=480:270:(ow-iw)/2:(oh-ih)/2:color=0x222222", file]);
           tiles.push({ source: input.path, key: input.key, atSeconds: Number(at.toFixed(2)), file });
         }
       } else {
         const file = join(tmpDir, `tile-${String(tiles.length).padStart(3, "0")}.png`);
         await svc.runLocalTool(tools.ffmpeg, ["-y", "-i", input.absolute, "-frames:v", "1",
-          "-vf", "scale=480:270:force_original_aspect_ratio=decrease,pad=480:270:(ow-iw)/2:(oh-ih)/2", file]);
+          "-vf", "scale=472:262:force_original_aspect_ratio=decrease,pad=480:270:(ow-iw)/2:(oh-ih)/2:color=0x222222", file]);
         tiles.push({ source: input.path, key: input.key, atSeconds: null, file });
       }
     }
     if (!tiles.length) throw new CliError("TARGET_NOT_FOUND", "没有可抽帧的媒体", "未扣费；检查 --key 节点产物或 --file 路径", 2, true);
     const rows = Math.ceil(tiles.length / cols);
     const target = await svc.uniqueOutPath(out);
-    const filter = tiles.map((_, index) => `[${index}:v]`).join("")
-      + `xstack=inputs=${tiles.length}:grid=${cols}x${rows}:padding=4:margin=4[out]`;
+    // xstack grid 要求输入数恰等于 cols*rows，不足格用黑图补齐（无 padding 选项，格边靠抽帧 pad）。
+    const blanks = cols * rows - tiles.length;
+    const blankArgs = Array.from({ length: blanks }, () => ["-f", "lavfi", "-i", "color=c=0x222222:s=480x270"]).flat();
+    const filter = Array.from({ length: cols * rows }, (_, index) => `[${index}:v]`).join("")
+      + `xstack=inputs=${cols * rows}:grid=${cols}x${rows}[out]`;
     await svc.runLocalTool(tools.ffmpeg, ["-y",
-      ...tiles.flatMap(tile => ["-i", tile.file]),
+      ...tiles.flatMap(tile => ["-i", tile.file]), ...blankArgs,
       "-filter_complex", filter, "-map", "[out]", "-frames:v", "1", target.absolute]);
     const info = await stat(target.absolute);
     return {
