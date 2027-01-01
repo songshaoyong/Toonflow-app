@@ -1489,7 +1489,7 @@ export class CliService {
         const models = await listMediaModels();
         const model = models.find(entry => entry.providerId === identity.providerId && entry.modelId === identity.modelId) as any;
         const modes = Array.isArray(model?.mode) ? model.mode.flatMap((mode: any) => Array.isArray(mode) ? mode : [mode]).map(String) : [];
-        const supportsReference = modes.some((mode: string) => /imageReference|singleImage|startFrame|endFrame|image/i.test(mode) && mode !== "text");
+        const supportsReference = modes.some((mode: string) => /imageReference|multiReference|singleImage|startFrame|endFrame|image/i.test(mode) && mode !== "text");
         if (!supportsReference) {
           throw new CliError("PARAM_INVALID",
             `${item.key} 模型 ${identity.providerId}/${identity.modelId} 未声明参考图模式（mode=${modes.join("/") || "未声明"}），参考图不会被供应商使用，不能假装同脸`,
@@ -2686,7 +2686,7 @@ export class CliService {
     const models = await listMediaModels();
     const model = models.find(entry => entry.providerId === identity?.providerId && entry.modelId === identity?.modelId) as any;
     const modes = Array.isArray(model?.mode) ? model.mode.flatMap((mode: any) => Array.isArray(mode) ? mode : [mode]).map(String) : [];
-    const supportsReference = modes.some((mode: string) => /imageReference|singleImage|startFrame|endFrame|image/i.test(mode) && mode !== "text");
+    const supportsReference = modes.some((mode: string) => /imageReference|multiReference|singleImage|startFrame|endFrame|image/i.test(mode) && mode !== "text");
     if (!hasFlag(args, "dry-run")) {
       await this.writeCanvases([...changed]);
       await this.updateState(current => {
@@ -2912,7 +2912,7 @@ export class CliService {
       capabilityKnown: !!(model.imageSizes || model.durationResolutionMap || model.mode),
       referenceImage: Array.isArray(model.mode)
         ? model.mode.flatMap((mode: any) => Array.isArray(mode) ? mode : [mode]).map(String)
-            .some((mode: string) => /imageReference|singleImage|startFrame|endFrame|image/i.test(mode) && mode !== "text")
+            .some((mode: string) => /imageReference|multiReference|singleImage|startFrame|endFrame|image/i.test(mode) && mode !== "text")
         : null,
     };
   }
