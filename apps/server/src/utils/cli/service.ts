@@ -41,9 +41,9 @@ export class CliService {
   async readState(): Promise<CliState> {
     try {
       const parsed = JSON.parse(await readFile(this.statePath(), "utf8"));
-      return { settings: {}, budgets: {}, usage: {}, quotes: {}, decisions: {}, batches: {}, runs: [], dispatches: {}, scripts: {}, voices: {}, ...parsed, assets: { expected: [], variants: {}, ...(parsed.assets ?? {}) } };
+      return { settings: {}, budgets: {}, usage: {}, quotes: {}, decisions: {}, batches: {}, runs: [], dispatches: {}, scripts: {}, voices: {}, generatedBaselines: {}, ...parsed, assets: { expected: [], variants: {}, ...(parsed.assets ?? {}) } };
     } catch {
-      return { settings: {}, budgets: {}, usage: {}, quotes: {}, decisions: {}, batches: {}, runs: [], dispatches: {}, scripts: {}, voices: {}, assets: { expected: [], variants: {} } };
+      return { settings: {}, budgets: {}, usage: {}, quotes: {}, decisions: {}, batches: {}, runs: [], dispatches: {}, scripts: {}, voices: {}, generatedBaselines: {}, assets: { expected: [], variants: {} } };
     }
   }
 
@@ -277,12 +277,11 @@ export class CliService {
 
   async commandEdgeSync(args: Args) { return cliRef.commandEdgeSync(this, args); }
 
-  // pending 口径（与即梦一致）：真待生成 = 无产物，或配置相对上次成功已变更。
-  // 存量节点有产物但无 cliConfigHash（CLI 上线前生成的）视为已生成，绝不重报重生成重扣；
-  // 想重做已生成节点必须显式 estimate --force，报价清单会标 force。
-  isPending(item: NodeRef, force = false) { return cliCredit.isPending(this, item, force); }
+  // pending 口径见 cliCredit.isPending：基线/v3 哈希/存量已生成三层 excluded，
+  // 改词改参才 pending，重做已生成必须 estimate --force。
+  isPending(item: NodeRef, force = false, baselines?: Record<string, any>) { return cliCredit.isPending(this, item, force, baselines); }
 
-  pendingItems(refs: CanvasRef[], args: Args) { return cliCredit.pendingItems(this, refs, args); }
+  pendingItems(refs: CanvasRef[], args: Args, baselines?: Record<string, any>) { return cliCredit.pendingItems(this, refs, args, baselines); }
 
   // estimate/run 范围口径：--key 与 --all-pending 二选一；两者同给或
   // estimate 两者都不给（含 --all-pending=false 无 key）一律报错，不猜范围。

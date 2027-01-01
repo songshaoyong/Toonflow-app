@@ -16,6 +16,8 @@ test-results/
 coverage/
 *.tsbuildinfo
 *.log
+# 部署脚本写入的版本文件（head hash 供验收核对，非源码）
+deployVersion.json
 .DS_Store
 Thumbs.db
 [Dd]esktop.ini

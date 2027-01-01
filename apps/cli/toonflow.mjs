@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, writeSync } from "n
 import { basename, dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 
-const cliVersion = "1.4.0";
+const cliVersion = "1.4.1";
 const argv = process.argv.slice(2);
 
 // bool 开关统一解析（与服务端同一语义）：--json/--json=true 生效，--json=false 不生效，

@@ -2,7 +2,7 @@
 // 工具调用与外部 CLI 走同一 argv 解析+校验+信封+日志代码路径（同一个 CLI 原则）。
 // flags 是机器可读 schema：未知 flag 一律报错（绝不静默忽略，尤其花钱命令），
 // bool flag 不吞下一个位置参数。每条命令 --help 由本表生成，help 不执行命令。
-export const cliVersion = "1.4.0";
+export const cliVersion = "1.4.1";
 export const cliProtocolVersion = 1;
 
 export type CliFlagKind = "value" | "bool";

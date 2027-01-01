@@ -8,29 +8,48 @@ import type { CliService } from "./service";
 
 // cliCredit 域：service.ts 按域拆分，方法体原样搬移（this→svc），行为不变。
 
-// pending 口径（与即梦一致）：真待生成 = 无产物，或配置相对上次成功已变更。
-// 存量节点有产物但无 cliConfigHash（CLI 上线前生成的）视为已生成，绝不重报重生成重扣；
-// 想重做已生成节点必须显式 estimate --force，报价清单会标 force。
-export function isPending(svc: CliService, item: NodeRef, force = false) {
+// pending 口径（与即梦一致）：真待生成 = 无产物，或配置相对上次生成已变更。
+// 已生成判定三层，任一成立即 excluded，绝不重报重生成重扣：
+// 1) cliState 基线（generatedBaselines）产物标识对上：v3 哈希不等才 pending
+//    （改词/改参/换参考图），标注字段变化不进 v3 哈希不误报；
+// 2) 节点 cliConfigHash 为 v3（run 回写的是生成后规范化节点的哈希）：不等才 pending；
+// 3) 存量无 hash / v2 旧哈希：v2 是生成前全字段哈希，生成后执行器规范化
+//    （size ""→"2K"）与入库标注必然漂移、无法复算，视为已生成不重报，
+//    estimate 时为其在 cliState 建立基线（见 seedLegacyBaselines），
+//    之后改词靠基线检出。想重做已生成节点必须显式 estimate --force。
+export function outputIdOf(item: NodeRef): string {
+  const task = item.node.data?.mediaTask as Record<string, any> | undefined;
+  if (task?.taskId) return `task:${task.taskId}`;
+  const outputs = item.node.data?.outputs && typeof item.node.data.outputs === "object" ? item.node.data.outputs : {};
+  const urls = Object.values(outputs).map((output: any) => output?.value?.url).filter(Boolean).sort();
+  return urls.length ? `output:${urls.join("|")}` : "";
+}
+
+export function isPending(svc: CliService, item: NodeRef, force = false, baselines?: Record<string, any>) {
   const task = item.node.data?.mediaTask as Record<string, any> | undefined;
   if (task && ["submitting", "running"].includes(String(task.state))) return false;
   const outputs = item.node.data?.outputs && typeof item.node.data.outputs === "object" ? item.node.data.outputs : {};
   if (!Object.keys(outputs).length) return true;
   if (force) return true;
+  const baseline = baselines?.[item.key];
+  if (baseline && baseline.outputId === outputIdOf(item)) return baseline.hash !== configHash(item);
   const savedHash = item.node.data?.cliConfigHash;
-  // 无 hash 或旧版 hash（v2 前算法）都视为存量已生成不重报；下次生成后写入 v2 hash。
-  if (!savedHash || !String(savedHash).startsWith("v2:")) return false;
-  return savedHash !== configHash(item);
+  if (savedHash && String(savedHash).startsWith("v3:")) return savedHash !== configHash(item);
+  return false;
 }
 
-export function pendingItems(svc: CliService, refs: CanvasRef[], args: Args): NodeRef[] {
-  // 范围必须显式：--all-pending 才全量，--key 才按 key；无 key 不默认全量
-  // （--all-pending=false 更不能读成全量），estimate 入口先校验 scope。
+// estimate 范围内的生成节点（pending 与 excluded 同一范围口径）。
+export function scopedItems(svc: CliService, refs: CanvasRef[], args: Args): NodeRef[] {
   const selectors = keySelectors(args);
-  const items = hasFlag(args, "all-pending")
+  return hasFlag(args, "all-pending")
     ? svc.allNodes(refs).filter(item => item.key && generationTypes[item.node.type ?? ""] && !svc.isRefInstance(item))
     : svc.selectNodes(refs, selectors, { generationOnly: true, includeRefs: hasFlag(args, "refs") });
-  return items.filter(item => svc.isPending(item, hasFlag(args, "force")));
+}
+
+export function pendingItems(svc: CliService, refs: CanvasRef[], args: Args, baselines?: Record<string, any>): NodeRef[] {
+  // 范围必须显式：--all-pending 才全量，--key 才按 key；无 key 不默认全量
+  // （--all-pending=false 更不能读成全量），estimate 入口先校验 scope。
+  return scopedItems(svc, refs, args).filter(item => svc.isPending(item, hasFlag(args, "force"), baselines));
 }
 
 // estimate/run 范围口径：--key 与 --all-pending 二选一；两者同给或
@@ -76,7 +95,33 @@ export async function commandEstimate(svc: CliService, args: Args) {
       "未扣费；例 credit estimate --key cast/ 或 credit estimate --all-pending", 2, true);
   }
   const refs = await svc.listCanvasRefs();
-  const items = svc.pendingItems(refs, args);
+  const scope = hasFlag(args, "all-pending") ? "all-pending" : "keys";
+  const force = hasFlag(args, "force");
+  const scoped = scopedItems(svc, refs, args);
+  // 存量已生成节点（有产物、无 v3 哈希、基线缺失或产物已换）一次性建基线：
+  // 当前配置视为生成配置写入 cliState（不改画布节点），本次 excluded，
+  // 之后改词/改参哈希不等才重新 pending。升级前已改词想重做的用 --force。
+  // v3 哈希节点不建基线：哈希不等是真改词 pending，建基线会把 pending 吞掉。
+  const legacyBaselinesSeeded: string[] = [];
+  const baselines = await svc.updateState(current => {
+    current.generatedBaselines ??= {};
+    for (const item of scoped) {
+      const task = item.node.data?.mediaTask as Record<string, any> | undefined;
+      if (task && ["submitting", "running"].includes(String(task.state))) continue;
+      const outputs = item.node.data?.outputs && typeof item.node.data.outputs === "object" ? item.node.data.outputs : {};
+      if (!Object.keys(outputs).length) continue;
+      if (String(item.node.data?.cliConfigHash ?? "").startsWith("v3:")) continue;
+      const outputId = outputIdOf(item);
+      if (current.generatedBaselines[item.key]?.outputId === outputId) continue;
+      current.generatedBaselines[item.key] = {
+        hash: configHash(item), outputId, at: new Date().toISOString(), source: "estimate-legacy-seed",
+      };
+      legacyBaselinesSeeded.push(item.key);
+    }
+    return current.generatedBaselines;
+  });
+  const items = scoped.filter(item => svc.isPending(item, force, baselines));
+  const excludedKeys = force ? [] : scoped.filter(item => !items.includes(item)).map(item => item.key);
   const lines: any[] = [];
   const totals: Record<string, number> = {};
   for (const item of items) {
@@ -108,12 +153,8 @@ export async function commandEstimate(svc: CliService, args: Args) {
   }
   const quoteToken = `q_${randomUUID().slice(0, 8)}`;
   const invalidCount = lines.filter(line => line.invalid).length;
-  const scope = hasFlag(args, "all-pending") ? "all-pending" : "keys";
-  const force = hasFlag(args, "force");
   // quote 绑定清单：key+配置哈希+金额的清单哈希，approve/run 核对同一清单，防报A跑B/清单漂移。
   const manifestHash = hashText(JSON.stringify(lines.map(line => [line.key, line.configHash, line.amount, line.currency])));
-  const generatedTotal = svc.allNodes(refs).filter(item => item.key && generationTypes[item.node.type ?? ""]
-    && !svc.isRefInstance(item) && !svc.isPending(item)).length;
   const state = await svc.updateState(current => {
     current.quotes[quoteToken] = {
       keys: lines.map(line => line.key), hashes: Object.fromEntries(lines.map(line => [line.key, line.configHash])),
@@ -127,13 +168,17 @@ export async function commandEstimate(svc: CliService, args: Args) {
   return {
     items: lines, totals, scope, force, manifestHash,
     pendingCount: lines.length,
-    alreadyGeneratedExcluded: scope === "all-pending" && !force ? generatedTotal : 0,
+    // excluded 按本次范围口径（--key 与 --all-pending 一致）：范围内已生成
+    // 且配置未变的节点数与清单，--force 时为 0（已生成也进报价）。
+    alreadyGeneratedExcluded: excludedKeys.length,
+    excludedKeys,
+    legacyBaselinesSeeded,
     unknownCount: lines.filter(line => line.unknown).length,
     invalidCount,
     budgets: state.budgets, usage: state.usage,
     quoteToken, approved: false,
     hint: !lines.length
-      ? "无真待生成节点（已有产物不重报）；改配置或 estimate --force 才重报已生成"
+      ? `无真待生成节点（已有产物不重报${legacyBaselinesSeeded.length ? `；已为 ${legacyBaselinesSeeded.length} 个存量已生成节点建立基线，之后改词/改参才重新 pending` : ""}）；改配置或 estimate --force 才重报已生成`
       : invalidCount
         ? "有节点参数无效（见 items.invalid），改参后重新 estimate；报价两轮：批准后 credit approve <token>，再 node run"
         : "报价两轮：本轮只报价不提交；批准后 credit approve <token>，再 node run --quote-token <token>（清单已绑定 quote）",
@@ -283,7 +328,7 @@ export async function commandRun(svc: CliService, args: Args) {
     if (quote.scope !== "all-pending") {
       throw new CliError("QUOTE_STALE", "run --all-pending 须配 estimate --all-pending 的 quote", "未扣费；重新 credit estimate --all-pending 报价", 3, true);
     }
-    const currentKeys = svc.pendingItems(refs, parseArgs(["--all-pending", ...(quote.force ? ["--force"] : [])])).map(item => item.key).sort();
+    const currentKeys = svc.pendingItems(refs, parseArgs(["--all-pending", ...(quote.force ? ["--force"] : [])]), state.generatedBaselines).map(item => item.key).sort();
     const quotedKeys = [...quote.keys].sort();
     if (JSON.stringify(currentKeys) !== JSON.stringify(quotedKeys)) {
       const added = currentKeys.filter(key => !quotedKeys.includes(key));
@@ -323,7 +368,7 @@ export async function commandRun(svc: CliService, args: Args) {
     throw new CliError("PERMISSION_DENIED", "画布 agent 无权放行未知价格", "未扣费; 等外部入口放行", 3, false);
   }
   // 与 pending 同口径：有产物（存量无 hash 也算）且配置未变不重提交，除非 quote 是 --force 清单。
-  const runnable = items.filter(item => svc.isPending(item, !!quote.force));
+  const runnable = items.filter(item => svc.isPending(item, !!quote.force, state.generatedBaselines));
   const skipped = items.filter(item => !runnable.includes(item)).map(item => item.key);
   // 预算/记账只算真正提交的节点（跳过的 running/已成功不重复计）。
   const currencyForItem = (item: NodeRef, fallback: string) => {
@@ -398,22 +443,31 @@ export async function commandRun(svc: CliService, args: Args) {
         args: { canvasId: item.canvas.id, nodeId: item.node.id, name: toolName, args: {} },
       }) as any;
       submitted.push({ key: item.key, canvas: item.canvas.name, status: result?.status ?? "generating" });
-      item.node.data = { ...item.node.data, cliConfigHash: configHash(item) };
     }
   } catch (error) {
     submitError = error;
   } finally {
     headless.dispose();
   }
-  const changed = new Set(runnable.map(item => item.canvas));
+  // 生成标记只写已提交节点，且哈希从提交后的新鲜节点算：执行器提交时已
+  // 规范化 size/ratio/duration/mode 等并写回画布，用提交前旧节点算哈希
+  // 必然与生成后不一致（v2 三值不一致的根源之一）。基线同步记 cliState。
+  const submittedKeys = new Set(submitted.map(entry => entry.key));
+  const submittedItems = runnable.filter(item => submittedKeys.has(item.key));
+  const changed = new Set(submittedItems.map(item => item.canvas));
   const freshRefs = await svc.listCanvasRefs();
   const toWrite: CanvasRef[] = [];
+  const newBaselines: Record<string, { hash: string; outputId: string; at: string; source: string }> = {};
   for (const ref of changed) {
     const fresh = freshRefs.find(entry => entry.id === ref.id);
     if (!fresh) continue;
-    for (const item of runnable.filter(entry => entry.canvas.id === ref.id)) {
+    for (const item of submittedItems.filter(entry => entry.canvas.id === ref.id)) {
       const node = fresh.canvas.nodes.find(entry => entry.id === item.node.id);
-      if (node) node.data = { ...node.data, cliConfigHash: item.node.data.cliConfigHash };
+      if (!node) continue;
+      const freshItem = { canvas: fresh, node, key: item.key };
+      const hash = configHash(freshItem);
+      node.data = { ...node.data, cliConfigHash: hash };
+      newBaselines[item.key] = { hash, outputId: outputIdOf(freshItem), at: new Date().toISOString(), source: "node-run" };
     }
     toWrite.push(fresh);
   }
@@ -429,6 +483,7 @@ export async function commandRun(svc: CliService, args: Args) {
   }
   const chargedTotals = Object.keys(submittedTotals).length || !submitted.length ? submittedTotals : effectiveTotals;
   await svc.updateState(current => {
+    current.generatedBaselines = { ...(current.generatedBaselines ?? {}), ...newBaselines };
     for (const [currency, amount] of Object.entries(chargedTotals)) {
       current.usage[currency] = (current.usage[currency] ?? 0) + amount;
     }

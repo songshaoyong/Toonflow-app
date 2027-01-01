@@ -40,6 +40,12 @@ export type CliState = {
   // 三期：剧本/分镜登记（集→剧本key/镜头key/预期资产）与音色登记（实体或变体key→音色描述）。
   scripts: Record<string, any>;
   voices: Record<string, any>;
+  // 已生成基线：key → 生成时 v3 配置哈希 + 产物标识（taskId/产物路径）。
+  // 存 cliState 而非只靠节点 cliConfigHash：存量 v2 哈希是生成前全字段哈希，
+  // 生成后执行器规范化（size ""→"2K"）+ 入库标注（assetLibraryStatus/Path）
+  // 必然漂移，无法复算；基线在 estimate 时为存量已生成节点一次性建立
+  // （当前配置视为生成配置，安全方向不重报），之后改词/改参哈希不等才 pending。
+  generatedBaselines: Record<string, { hash: string; outputId: string; at: string; source: string }>;
 };
 
 export class CliError extends Error {
@@ -177,13 +183,19 @@ export function modelIdentity(node: CanvasNode): { providerId: string; modelId: 
   } catch { /* 非 JSON 模型字段视为未选 */ }
   return null;
 }
-// 配置哈希 v2：含 --param 写入的任意字段 + 引用入边（来源 key/端口），
-// 改参数/换参考图都使旧报价失效、节点重回 pending。只排除产物与运行态字段。
-// 旧版 hash（无 v2: 前缀）视为存量已生成不重报，避免升级后全量重生成重扣。
-export const configHashExcludedFields = new Set([
-  "outputs", "mediaTask", "cliConfigHash", "handles", "label", "cliKey", "cliRef",
-  "error", "status", "progress", "taskId", "selected",
-]);
+// 配置哈希 v3：只含生成输入白名单（执行器 request 实际读取的字段 +
+// --param 白名单字段）+ 引用入边（来源 key/端口）。改提示词/模型/参数/
+// 换参考图使旧报价失效、节点重回 pending；生成后标注字段
+// （assetLibraryStatus/Path、promptModel、handles 等）不进哈希，
+// 入库/QC/改名绝不把已生成节点打回 pending 重报重扣（v2 全字段哈希的 P0）。
+// cliRefs/referenceOrder 是入边的镜像声明，入边已覆盖，不重复进哈希
+// （前端事后补写镜像字段不算配置变更）。
+export const generationInputFields = [
+  "prompt", "model", "ratio", "size", "duration", "resolution", "mode",
+  "generateAudio", "language", "sampleRate", "format", "seed",
+  "negativePrompt", "width", "height", "fps", "quality", "other",
+];
+const numericInputFields = new Set(["duration", "sampleRate", "seed", "width", "height", "fps"]);
 export function stableStringify(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
   if (value && typeof value === "object") {
@@ -195,8 +207,16 @@ export function stableStringify(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 export function configHash(item: NodeRef) {
-  const data = Object.fromEntries(Object.entries(item.node.data ?? {})
-    .filter(([key]) => !configHashExcludedFields.has(key)));
+  const raw = item.node.data ?? {};
+  const data: Record<string, unknown> = {};
+  for (const field of generationInputFields) {
+    let value = raw[field];
+    // 空值与缺失同义（模板 size:"" 与未写不算配置差异）；other 空对象同理。
+    if (value === undefined || value === null || value === "") continue;
+    if (field === "other" && typeof value === "object" && !Object.keys(value as object).length) continue;
+    if (numericInputFields.has(field) && Number.isFinite(Number(value))) value = Number(value);
+    data[field] = value;
+  }
   const incoming = item.canvas.canvas.edges
     .filter(edge => edge.target === item.node.id)
     .map(edge => {
@@ -204,7 +224,7 @@ export function configHash(item: NodeRef) {
       return [source ? nodeKey(source) || source.id : edge.source, edge.sourceHandle ?? "", edge.targetHandle ?? ""];
     })
     .sort((left, right) => left.join(" ").localeCompare(right.join(" ")));
-  return `v2:${hashText(stableStringify({ type: item.node.type, data, incoming }))}`;
+  return `v3:${hashText(stableStringify({ type: item.node.type, data, incoming }))}`;
 }
 
 
