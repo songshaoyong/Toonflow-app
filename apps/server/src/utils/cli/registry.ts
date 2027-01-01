@@ -2,7 +2,7 @@
 // 工具调用与外部 CLI 走同一 argv 解析+校验+信封+日志代码路径（同一个 CLI 原则）。
 // flags 是机器可读 schema：未知 flag 一律报错（绝不静默忽略，尤其花钱命令），
 // bool flag 不吞下一个位置参数。每条命令 --help 由本表生成，help 不执行命令。
-export const cliVersion = "1.3.0";
+export const cliVersion = "1.4.0";
 export const cliProtocolVersion = 1;
 
 export type CliFlagKind = "value" | "bool";
@@ -81,7 +81,7 @@ export const cliCommands: CliCommand[] = [
   { path: ["resource", "upload"], summary: "上传本地文件到工作区 assets/uploads 并登记（客户端传文件，服务端验大小/哈希）", usage: "toonflow resource upload --file <本地文件> [--target assets/uploads/<名>]", flags: { file: v, path: v, target: v }, write: true },
   { path: ["asset", "list"], summary: "实体资产清单（cast/scene/prop 实体+变体数+待完善）；全局素材文件库用 library list（--library 为 deprecated 兼容）", usage: "toonflow asset list [--type cast|scene|prop]", flags: { query: v, limit: v, type: v, library: b } },
   { path: ["asset", "expect"], summary: "登记预期变体清单（完整度三栏的预期栏；已有节点与被引用 fromKey 自动纳入）", usage: "toonflow asset expect --key cast/敖月.冻僵 [--key scene/雪坳.夜晚] [--remove]", flags: { key: v, remove: b }, write: true },
-  { path: ["asset", "completeness"], summary: "完整度三栏摘要（默认 totals+逐实体计数+缺口分类汇总，--full 逐变体明细）：预期/已有/合格与下一步命令；预期靠 asset expect 手动登记+已有/被引用自动纳入，script/storyboard 自动登记属三期", usage: "toonflow asset completeness [--type cast|scene|prop] [--key cast/敖月] [--full]", flags: { type: v, key: v } },
+  { path: ["asset", "completeness"], summary: "完整度三栏摘要（默认 totals+逐实体计数+缺口分类汇总，--full 逐变体明细）：预期/已有/合格与下一步命令；预期靠 asset expect/script register 登记+已有/被引用自动纳入，totals.voiceMissing 报音色缺口", usage: "toonflow asset completeness [--type cast|scene|prop] [--key cast/敖月] [--full]", flags: { type: v, key: v } },
   { path: ["asset", "reconcile"], summary: "实体对账（只读）：cliState 与画布核对，孤儿记录/预期无节点/重复key/断引用/入库未合格明示，绝不自动删除", usage: "toonflow asset reconcile [--full]" },
   { path: ["asset", "get"], summary: "实体/变体详情：变体、字段、候选图、主图、QC、派生、影响面", usage: "toonflow asset get --key cast/敖月 | --key cast/敖月.常态", flags: { key: v } },
   { path: ["asset", "build"], summary: "程序拼装资产提示词建节点（板式首句/画风摘要≤80字/锚点/排除段固定拼装，规范硬校验）", usage: "toonflow asset build --key cast/敖月.常态 --style <画风摘要≤80字> --anchor 身高体型=高挑纤细 --anchor 发型=白霜长发 --anchor 面部=冰蓝眼 --anchor 服装=白衣 --anchor 标志物=冰蓝发簪 [--name <名>] [--model <模型ID>] [--basic <基础信息>] [--voice <音色>] [--canvas <画布>] [--dry-run]", flags: { key: v, style: v, anchor: v, name: v, model: v, basic: v, voice: v, canvas: v, "dry-run": b }, write: true },
@@ -117,6 +117,22 @@ export const cliCommands: CliCommand[] = [
   { path: ["log", "list"], summary: "审计日志（可按 dispatch 过滤）", usage: "toonflow log list [--dispatch <id>] [--limit 50]", flags: { dispatch: v, limit: v } },
   { path: ["log", "get"], summary: "回放单条调用", usage: "toonflow log get <invocation_id>", maxPositional: 1 },
   { path: ["schema", "get"], summary: "命令自描述（usage+flags schema+退出码）", usage: "toonflow schema get node create", maxPositional: 3 },
+  { path: ["frames"], summary: "审片拼图（本地 ffmpeg 免费）：视频按秒抽帧/图片入格拼一张审图，不覆盖旧图", usage: "toonflow frames --key E01/ --out review/E01.png [--every 1] [--cols 4] [--max 24] | frames --file <工作区视频> --out review/x.png", flags: { key: v, file: v, out: v, every: v, cols: v, max: v, refs: b }, write: true },
+  { path: ["compose"], summary: "本地合成（ffmpeg 免费）：多视频片段按序拼接统一画布/帧率/音频，不覆盖旧成片", usage: "toonflow compose --key E01/ --out out/E01.mp4 [--width 1280] [--height 720] | compose --file a.mp4 --file b.mp4 --out out/x.mp4", flags: { key: v, file: v, out: v, width: v, height: v, refs: b }, write: true },
+  { path: ["script", "register"], summary: "登记一集剧本/分镜：扫描 story/E01 剧本节点与 E01/Sxx 镜头，引用资产自动进完整度预期栏", usage: "toonflow script register --episode E01 [--script-key story/E01] [--expect cast/敖月.冻僵]", flags: { episode: v, "script-key": v, expect: v }, write: true },
+  { path: ["script", "get"], summary: "一集完整度联动：剧本节点/镜头清单/每镜引用资产合格状态/可生成镜头数", usage: "toonflow script get --episode E01", flags: { episode: v }, maxPositional: 1 },
+  { path: ["script", "list"], summary: "集清单：登记状态/剧本key/镜头数/预期资产数", usage: "toonflow script list" },
+  { path: ["storyboard", "register"], summary: "登记一集分镜（同 script register 的镜头扫描，不覆盖已登记剧本key）", usage: "toonflow storyboard register --episode E01 [--expect cast/敖月.冻僵]", flags: { episode: v, expect: v }, write: true },
+  { path: ["storyboard", "get"], summary: "一集分镜完整度（同 script get）", usage: "toonflow storyboard get --episode E01", flags: { episode: v }, maxPositional: 1 },
+  { path: ["storyboard", "list"], summary: "集清单（同 script list）", usage: "toonflow storyboard list" },
+  { path: ["voice", "list"], summary: "音色登记清单与缺口（cast 变体逐个；TTS 未接明示）", usage: "toonflow voice list [--key cast/敖月]", flags: { key: v } },
+  { path: ["voice", "assign"], summary: "登记音色（实体级覆盖全部变体，或变体级；只登记不生成）", usage: "toonflow voice assign --key cast/敖月 --voice 清亮少年音 [--note <备注>]", flags: { key: v, voice: v, note: v }, write: true },
+  { path: ["voice", "run"], summary: "试听占位：TTS 未接付费供应商，不生成不扣费，明说不假装", usage: "toonflow voice run --key cast/敖月.常态", flags: { key: v } },
+  { path: ["group", "list"], summary: "画布分组清单：组key/成员/位置/尺寸", usage: "toonflow group list [--canvas <画布>]", flags: { canvas: v } },
+  { path: ["group", "create"], summary: "建组：同画布同层节点成组（canvasGroup 节点，key=group/<组名>，dry-run 预览）", usage: "toonflow group create --key E01/ --name 第1集分镜 [--dry-run]", flags: { key: v, name: v, refs: b, "dry-run": b }, write: true },
+  { path: ["group", "dissolve"], summary: "解组：成员保留并换算回画布坐标，只删组框（--yes 才执行）", usage: "toonflow group dissolve --key group/第1集分镜 [--dry-run|--yes]", flags: { key: v, "dry-run": b, yes: b }, write: true },
+  { path: ["layout", "arrange"], summary: "网格排版：按 key 序排节点或组内成员（dry-run 预览位置）", usage: "toonflow layout arrange --key E01/ [--cols 4] [--dry-run] | layout arrange --key group/第1集分镜", flags: { key: v, cols: v, "gap-x": v, "gap-y": v, refs: b, "dry-run": b }, write: true },
+  { path: ["layout", "align"], summary: "对齐：左对齐（--axis x）或顶对齐（--axis y），dry-run 预览", usage: "toonflow layout align --key E01/ --axis x [--dry-run]", flags: { key: v, axis: v, refs: b, "dry-run": b }, write: true },
   { path: ["agent", "dispatch"], summary: "派单正式入口（客户端调 /api/agent，预算必填且三币种都计，服务端登记 dispatch 并绑 CLI 预算）", usage: "toonflow agent dispatch --prompt-file task.md --budget 300 [--budget-rh <RH币上限>] [--budget-local <本地秒上限>] [--provider <id>] [--model <id>]", flags: { "prompt-file": v, prompt: v, budget: v, "budget-rh": v, "budget-local": v, provider: v, model: v }, write: true, spend: true },
   { path: ["agent", "status"], summary: "派单状态：预算/已用/CLI 调用聚合", usage: "toonflow agent status <dispatch_id> | agent status --dispatch <id>", flags: { dispatch: v }, maxPositional: 1 },
 ];
@@ -152,10 +168,12 @@ export function cliHelpText(group?: string) {
     "工作流: init 绑定 → model list 查模型 → asset expect 登记预期 → asset build/derive 建资产（规范硬校验）→ asset completeness 查三栏缺口",
     "        → asset confirm 设定确认（外部）→ credit estimate 报价 → credit approve 批准 → node run 生成 → node result 续查",
     "        → qc verdict 质检回写 → asset main 选主图记理由（QC pass+主图才入库）→ ref create 连镜头（未合格资产拦截）→ 视频 estimate/run",
-    "        batch 建镜头卡 → node list 核对 → key assign 补key；credit estimate 只报真待生成",
+    "        batch 建镜头卡 → script register 登记集 → node list 核对 → key assign 补key；credit estimate 只报真待生成",
+    "        视频生成后 frames 审片拼图 → qc verdict → compose 本地合成成片（frames/compose 免费）",
     "等待建议: 图片约40-60s/张，视频约79s起；run/result 用 --wait 480",
     "命名: asset=实体层（cast/scene/prop 变体），library=全局素材文件库；asset read/create/update/mkdir/move/delete 为 deprecated 兼容，改用 library *",
-    "三期未做（明示，不假装完成）: voice list/assign/run、pre-review、resource fit、group/layout、script/storyboard 自动登记预期——本期无此命令",
+    "三期生产链: script register 登记集→script get 完整度联动；voice assign 登记音色（TTS 未接，voice run 只报占位不扣费）；frames 审片拼图/compose 本地合成免费；group/layout 画布分组排版",
+    "未做（明示，不假装完成）: pre-review、resource fit、transcribe、voice run 真 TTS——本期无此能力",
     "每条命令 --help 看参数（不执行）；未知 flag 直接报错，绝不静默忽略",
     "",
     ...commands.map(command => `  ${command.usage.padEnd(72)} # ${command.summary}`),
